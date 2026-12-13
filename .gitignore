@@ -1,0 +1,20 @@
+# 运行时目录（含凭据、日志、缓存，绝不入库）
+data/
+logs/
+workspace/
+npm-cache/
+edge-app-profile/
+chrome-app-profile/
+
+# 面板自身与调试产物
+*.log
+*.bak
+*.bak_*
+*_preview.ps1
+_capture.ps1
+_shot.ps1
+docs/*.tmp
+
+# 系统与编辑器
+Thumbs.db
+.DS_Store
