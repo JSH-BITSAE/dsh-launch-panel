@@ -12,22 +12,20 @@
    拉伸，中文笔画不再发虚。所有尺寸在 96 DPI 逻辑单位下设计，运行时按实际
    缩放因子换算，因此改缩放比例不会错位。
 
- 窗口结构（单页，720×384 设计单位）
+ 窗口结构（单页，546×356 设计单位；字号不随宽度缩小）
    深墨刊头：产品名 + 运行状态（含 PID / 运行时长 / 是否外部启动）
-   信息带：本地访问地址 ｜ 账户余额与刷新
+   四块信息带：系统资源（CPU/内存/磁盘纵向）｜DSH 版本 + 检查更新｜浏览器｜账户余额（刷新/充值）
    主操作条：打开 Web UI（停止态变为启动服务）
-   次操作：充值网页 / 重启 Harness
-   资源条：CPU / 内存 / 磁盘 D: 总量与 DSH 占比（颜色分级）
-   页脚：DSH 版本 + 检查更新 + 浏览器选择 + 结束 Harness（停止态为关闭面板）
+   次操作：重启 DSH / 结束 DSH（停止态为关闭面板）
    右上角自绘最小化按钮（无系统 X，ControlBox=false）。
 
  Web UI 浏览器
-   默认 Edge，可在页脚切到 Chrome；选择存入 data\panel-settings.json，
-   面板重启后沿用，只有手动点击浏览器选项才会改变。
+   默认 Edge，可在四块信息带的“浏览器”块切到 Chrome；选择存入
+   data\panel-settings.json，面板重启后沿用，只有手动点击浏览器选项才会改变。
 
  关闭行为
    右上角没有 X，也不提供任何系统关闭按钮（ControlBox=false）。
-   唯一的关闭途径是页脚「结束 Harness / 关闭面板」：先弹出二次确认，确认后
+   唯一的关闭途径是次操作「结束 DSH / 关闭面板」：先弹出二次确认，确认后
    停止服务并关闭面板；取消则面板保持打开、服务继续运行。非用户发起的关闭
    （任务管理器结束、系统关机）会直接停止服务后退出，不弹确认框，也不留下
    无主后台进程。没有托盘图标、没有最小化到托盘功能。
@@ -188,7 +186,7 @@ $script:TopUpUrl   = 'https://platform.deepseek.com/top_up'
 $script:AppProfileDir = Join-Path $script:Root 'edge-app-profile'
 
 # Web UI 浏览器二选一：edge / chrome。选择保存在 data\panel-settings.json，
-# 面板重启后沿用上次；只有用户点击页脚的浏览器选项才会改写。
+# 面板重启后沿用上次；只有用户点击浏览器块的选项才会改写。
 $script:SettingsFile = Join-Path $script:DshHome 'panel-settings.json'
 $script:WebBrowser   = 'edge'
 $script:Port       = 3080
@@ -242,12 +240,17 @@ try {
 # webUrl    : 带 token 的完整访问地址
 # managed   : 服务是否由本面板启动（决定能否读取到本次 token）
 # uiState   : run / start / stop
+# webUiPhase: 服务进程已监听、但 Web UI 面板还没真正打开时的中间态
+#             waiting（等 token）/ opening（正在开窗口）/ ready（超时未开）/ idle
 $script:svcProc      = $null
 $script:svcPid       = 0
 $script:svcStart     = $null
 $script:webUrl       = $null
 $script:managed      = $false
 $script:uiState      = 'start'
+$script:webUiPhase   = 'idle'
+$script:webUiPhaseStarted = $null
+$script:webUiLaunchDone   = $false
 $script:startupStartedAt = $null
 $script:startupElapsed   = 0
 $script:startupStage     = ''
@@ -663,15 +666,22 @@ function Start-HarnessService {
     #>
     if ((Get-ServicePid) -ne 0) { return $true }
 
+    # 从这里到 Web UI 窗口真正出现之间，右上角不能显示“运行中”
+    $script:webUiPhase        = 'waiting'
+    $script:webUiPhaseStarted = $null
+    $script:webUiLaunchDone   = $false
+
     $script:startupFailed = $false
     if (-not (Test-Path -LiteralPath $script:NodeExe)) {
         $script:startupFailed = $true
+        $script:webUiPhase    = 'idle'
         [System.Windows.Forms.MessageBox]::Show("未找到 Node.js：`n$($script:NodeExe)",
             $script:WinTitle, 'OK', 'Error') | Out-Null
         return $false
     }
     if (-not (Test-Path -LiteralPath $script:ServiceCmd)) {
         $script:startupFailed = $true
+        $script:webUiPhase    = 'idle'
         [System.Windows.Forms.MessageBox]::Show("未找到服务脚本：`n$($script:ServiceCmd)",
             $script:WinTitle, 'OK', 'Error') | Out-Null
         return $false
@@ -699,6 +709,7 @@ function Start-HarnessService {
     } catch {
         $script:startupFailed = $true
         $script:startupStartedAt = $null
+        $script:webUiPhase = 'idle'
         Write-Log ('服务启动失败: ' + $_.Exception.Message)
         [System.Windows.Forms.MessageBox]::Show("服务启动失败：`n$($_.Exception.Message)",
             $script:WinTitle, 'OK', 'Error') | Out-Null
@@ -729,9 +740,12 @@ function Start-HarnessService {
 
     $script:svcPid = Get-ServicePid
     if ($script:svcPid -ne 0) {
-        $script:startupStartedAt = $null
-        $script:startupElapsed   = 0
+        # 启动计时保留到 Web UI 真正出现；按钮上的“启动中…Ns”要一直数到那时
         $script:startupStage     = ''
+        # 服务已就绪，接下来是打开 Web UI 窗口；窗口出现前保持“启动中”
+        $script:webUiPhase        = 'opening'
+        $script:webUiPhaseStarted = Get-Date
+        $script:webUiLaunchDone   = $false
         Write-Log ('服务已启动 PID=' + $script:svcPid + ' 根PID=' + $proc.Id)
         # 记录「不自动打开 Web UI」这一行为（用户 2026-09-24 要求写入日志）。
         # service.cmd 传了 --no-open，dsh 不会再自行拉起浏览器标签页；
@@ -741,6 +755,7 @@ function Start-HarnessService {
     }
     $script:startupFailed    = $true
     $script:startupStartedAt = $null
+    $script:webUiPhase       = 'idle'
     Write-Log '服务启动失败或超时'
     return $false
 }
@@ -750,7 +765,14 @@ function Stop-HarnessService {
     $rootPid = 0
     try { if ($script:svcProc) { $rootPid = [int]$script:svcProc.Id } } catch { }
 
-    if ($portPid -eq 0 -and $rootPid -eq 0) { return }
+    if ($portPid -eq 0 -and $rootPid -eq 0) {
+        $script:webUiPhase        = 'idle'
+        $script:webUiPhaseStarted = $null
+        $script:webUiLaunchDone   = $false
+        $script:startupStartedAt  = $null
+        $script:startupElapsed    = 0
+        return
+    }
 
     # 只按 PID 精确结束，绝不用 /IM 镜像名（会误杀用户其他终端窗口）。
     # rootPid 是进程树的根 cmd，/T 会连带结束其下 node/npx/dsh 全部子进程；
@@ -782,6 +804,11 @@ function Stop-HarnessService {
     $script:svcStart = $null
     $script:managed  = $false
     $script:webUrl   = $null
+    $script:webUiPhase        = 'idle'
+    $script:webUiPhaseStarted = $null
+    $script:webUiLaunchDone   = $false
+    $script:startupStartedAt  = $null
+    $script:startupElapsed    = 0
 }
 
 function Close-WebUiBrowser {
@@ -955,6 +982,39 @@ function Test-WebUiPageOpen {
     }
 }
 
+function Update-WebUiPhase {
+    <# 只在“服务已监听、Web UI 尚未确认打开”的窗口期使用。
+       窗口检测只在这个阶段做，避免每 3 秒无意义枚举所有进程。 #>
+    switch ($script:webUiPhase) {
+        'waiting' { return 'waiting' }
+        'opening' {
+            if ($script:webUiLaunchDone -and (Test-WebUiPageOpen)) {
+                $script:webUiPhase = 'idle'
+                $script:webUiPhaseStarted = $null
+                $script:webUiLaunchDone = $false
+                return 'idle'
+            }
+            if ($script:webUiPhaseStarted -and
+                ((Get-Date) - $script:webUiPhaseStarted).TotalSeconds -ge 30) {
+                $script:webUiPhase = 'ready'
+                $script:webUiPhaseStarted = $null
+                return 'ready'
+            }
+            return 'opening'
+        }
+        'ready' {
+            if (Test-WebUiPageOpen) {
+                $script:webUiPhase = 'idle'
+                $script:webUiPhaseStarted = $null
+                $script:webUiLaunchDone = $false
+                return 'idle'
+            }
+            return 'ready'
+        }
+        default { return 'idle' }
+    }
+}
+
 function Open-WebUiWhenReady {
     <#
       打开 Web UI：等令牌地址就绪，且**已打开则跳过**；用所选浏览器（Edge / Chrome）
@@ -986,6 +1046,8 @@ function Open-WebUiWhenReady {
     param([switch]$ForceNew)
     if (-not $ForceNew -and (Test-WebUiPageOpen)) {
         Write-Log 'Web UI 页面已打开，跳过自动打开（避免重复标签页）'
+        $script:webUiPhase        = 'idle'
+        $script:webUiPhaseStarted = $null
         return $true
     }
     for ($i = 0; $i -lt 20; $i++) {
@@ -994,9 +1056,15 @@ function Open-WebUiWhenReady {
             $script:webUrl = $u
             try {
                 # 成功与回退都在 Start-WebUiBrowser 内部写日志
-                $null = Start-WebUiBrowser -Url $u
+                if (-not (Start-WebUiBrowser -Url $u)) {
+                    # 交给了系统默认浏览器，没有可检测的应用窗口
+                    $script:webUiPhase        = 'ready'
+                    $script:webUiPhaseStarted = $null
+                }
             } catch {
                 Write-Log ('自动打开 Web UI 失败，回退默认浏览器: ' + $_.Exception.Message)
+                $script:webUiPhase = 'ready'
+                $script:webUiPhaseStarted = $null
                 try { Start-Process $u } catch { }
             }
             return $true
@@ -1004,6 +1072,8 @@ function Open-WebUiWhenReady {
         Start-Sleep -Milliseconds 500
     }
     Write-Log '自动打开 Web UI 失败：等待令牌地址超时（服务可能仍在初始化，请点「打开 Web UI」重试）'
+    $script:webUiPhase        = 'ready'
+    $script:webUiPhaseStarted = $null
     return $false
 }
 
@@ -1021,13 +1091,19 @@ function Invoke-StartHarness {
     $script:startupStage   = '正在启动服务进程…'
     $script:labStatus.Text = '正在启动'
     $script:labDetail.Text = '正在准备启动…'
-    $script:labAddr.Text   = '正在启动服务进程…'
-    $script:labAddr.Font   = $script:FontAddrCn
     $script:webUrl = $null
+    $script:startupStartedAt = Get-Date
+    $script:startupElapsed   = 0
+    $script:webUiPhase        = 'waiting'
+    $script:webUiPhaseStarted = $null
+    $script:webUiLaunchDone   = $false
     Update-Ui
     [System.Windows.Forms.Application]::DoEvents()
     if (Start-HarnessService) {
         $script:uiState = 'run'
+        $script:webUiPhase        = 'opening'
+        $script:webUiPhaseStarted = Get-Date
+        $script:webUiLaunchDone   = $false
         Update-Ui
         [System.Windows.Forms.Application]::DoEvents()
         # 服务刚启动，旧应用窗口里的 token 已失效。若开机后浏览器恢复了旧窗口，
@@ -1039,6 +1115,8 @@ function Invoke-StartHarness {
         $null = Open-WebUiWhenReady -ForceNew   # 服务刚启动，忽略旧窗口，直接开新页面
     } else {
         $script:uiState = 'stop'
+        $script:webUiPhase = 'idle'
+        $script:webUiPhaseStarted = $null
     }
     Start-DiskUsageScan
     Update-Ui
@@ -1048,7 +1126,8 @@ function Restart-Harness {
     <# 服务运行中时点「重启 Harness」：先停（并关闭 Web UI 页面），再起。
        重启后 dsh 会自行重新打开 Web UI 页面（见 Invoke-StartHarness 注释）。#>
     $script:labStatus.Text = '正在重启'
-    $script:labDetail.Text = '先停止旧服务，再重新启动'
+    $script:labDetail.Text = ''
+    $script:labDetail.Visible = $false
     [System.Windows.Forms.Application]::DoEvents()
     Stop-HarnessService
     # 关掉旧的 Web UI 页面；启动完成后 dsh 会重新打开一个新的
@@ -1058,7 +1137,7 @@ function Restart-Harness {
 
 # ----------------------------------------------------- Web UI 浏览器选择 --
 #
-# 默认 Edge；用户可在页脚切到 Chrome。选择写入 data\panel-settings.json，
+# 默认 Edge；用户可在浏览器块切到 Chrome。选择写入 data\panel-settings.json，
 # 面板下次启动时先读取，未手动切换就保持不变。
 function Get-WebBrowserInfo {
     <# 返回指定浏览器的可执行文件、进程名与专用配置目录。
@@ -1192,6 +1271,7 @@ function Start-WebUiBrowser {
         '--no-first-run',
         '--no-default-browser-check'
     )
+    $script:webUiLaunchDone = $true
     Write-Log ('已用 ' + $info.Name + ' 应用模式打开 Web UI（独立窗口）')
     return $true
 }
@@ -1237,16 +1317,33 @@ function Open-WebUi {
     #   2) 否则用与自动打开**完全相同**的途径（所选浏览器的应用模式 + 独立配置目录）打开
     #   3) 地址**每次从日志重新读**，而不是优先用缓存 $script:webUrl
     #      —— 服务重启后 token 会变，用缓存会打开一个失效页面（401）。
-    if (Focus-WebUiWindow) { return }
+    # 正在自动打开时不要重复触发；等窗口出现或 30 秒超时后再允许手动
+    if ($script:webUiPhase -eq 'waiting' -or $script:webUiPhase -eq 'opening') { return }
+    if (Focus-WebUiWindow) {
+        $script:webUiPhase        = 'idle'
+        $script:webUiPhaseStarted = $null
+        $script:webUiLaunchDone   = $false
+        return
+    }
 
     $url = Get-UrlFromLog
     if ($url) { $script:webUrl = $url }
 
     if ($url) {
+        $script:startupStartedAt = Get-Date
+        $script:startupElapsed   = 0
+        $script:webUiPhase        = 'opening'
+        $script:webUiPhaseStarted = Get-Date
+        $script:webUiLaunchDone   = $false
         try {
-            $null = Start-WebUiBrowser -Url $url
+            if (-not (Start-WebUiBrowser -Url $url)) {
+                $script:webUiPhase        = 'ready'
+                $script:webUiPhaseStarted = $null
+            }
             return
         } catch {
+            $script:webUiPhase        = 'ready'
+            $script:webUiPhaseStarted = $null
             [System.Windows.Forms.MessageBox]::Show("无法打开浏览器：`n$($_.Exception.Message)",
                 $script:WinTitle, 'OK', 'Warning') | Out-Null
             return
@@ -1276,8 +1373,6 @@ function Open-WebUi {
     $script:webUrl = $null
     $script:labStatus.Text = '正在启动'
     $script:labDetail.Text = '正在准备启动…'
-    $script:labAddr.Text   = '正在启动服务进程…'
-    $script:labAddr.Font   = $script:FontAddrCn
     Update-Ui
     if (-not (Start-HarnessService)) {
         $script:uiState = 'stop'
@@ -1296,10 +1391,23 @@ function Open-WebUi {
         # 服务刚被面板重启，旧应用窗口的 token 已失效；先关掉再开新窗口
         if (Test-WebUiPageOpen) { $null = Close-WebUiBrowser }
         # 与自动打开走同一途径（所选浏览器的应用模式），否则这里开的窗口无法被自动关闭
+        $script:startupStartedAt = Get-Date
+        $script:startupElapsed   = 0
+        $script:webUiPhase        = 'opening'
+        $script:webUiPhaseStarted = Get-Date
+        $script:webUiLaunchDone   = $false
         try {
-            $null = Start-WebUiBrowser -Url $script:webUrl
-        } catch { }
+            if (-not (Start-WebUiBrowser -Url $script:webUrl)) {
+                $script:webUiPhase        = 'ready'
+                $script:webUiPhaseStarted = $null
+            }
+        } catch {
+            $script:webUiPhase        = 'ready'
+            $script:webUiPhaseStarted = $null
+        }
     } else {
+        $script:webUiPhase        = 'ready'
+        $script:webUiPhaseStarted = $null
         [System.Windows.Forms.MessageBox]::Show("服务已启动，但等待访问令牌超时。`n可稍后再点一次「打开 Web UI」。",
             $script:WinTitle, 'OK', 'Warning') | Out-Null
     }
@@ -1344,7 +1452,7 @@ function Confirm-StopService {
     # 确认框只保留标题 + 按钮，不再堆解释性段落。
     switch ($script:uiState) {
         'run' {
-            $dlgTitle = '确认结束 Harness 服务？'
+            $dlgTitle = '确认结束 DSH 服务？'
             $yesText  = '结束服务'
             $yesColor = $C.Danger
         }
@@ -1408,7 +1516,7 @@ function Confirm-StopService {
     return $ok
 }
 
-# 结束服务并关闭面板（页脚「结束 Harness / 关闭面板」的点击回调）
+# 结束服务并关闭面板（次操作「结束 DSH / 关闭面板」的点击回调）
 function Exit-WithStop {
     if ($script:exiting) { return }
     if (-not (Confirm-StopService)) { return }     # 取消则什么都不做
@@ -1593,7 +1701,7 @@ function Receive-VersionResult {
 #   · 深墨刊头 —— 运行状态是唯一的大字号主角，不再把所有信息都装进同质卡片
 #   · 浅色操作台 —— 发丝线分隔，方角操作条，不用阴影/渐变/大圆角
 #   · 单一强调色 —— DSH 品牌蓝 #4D6BFE，只给主操作和关键数字
-#   · 次操作与危险操作降低视觉权重：充值/重启并排，结束服务退到页脚
+#   · 次操作与危险操作降低视觉权重：重启在左，结束服务在右
 #   · 技能库已移除（页面、按钮、桥接与相关数据全部删除）
 
 # 扁平按钮：方角、单色、悬停只换底色。使用真实 Button 以保留 Tab 焦点与回车触发。
@@ -1639,7 +1747,7 @@ function New-Hairline {
     return $p
 }
 
-# 页脚「浏览器 Edge / Chrome」二选一的选中态：选中项用品牌蓝 + 浅蓝底。
+# 浏览器块 Edge / Chrome 二选一的选中态：只改文字颜色，不画框。
 function Update-BrowserUi {
     if (-not $script:btnBrowserEdge) { return }
     $edgeOn = ($script:WebBrowser -eq 'edge')
@@ -1648,20 +1756,44 @@ function Update-BrowserUi {
         @{ Btn = $script:btnBrowserChrome; On = (-not $edgeOn) }
     )) {
         $b = $pair.Btn
-        if ($pair.On) {
-            $b.BackColor = $C.Accent
-            $b.ForeColor = $C.White
-            $b.Font      = New-Font 9.5 ([System.Drawing.FontStyle]::Bold)
-            $b.FlatAppearance.MouseOverBackColor = $C.AccentDeep
-            $b.FlatAppearance.MouseDownBackColor = $C.AccentDeep
-        } else {
-            $b.BackColor = $C.Paper
-            $b.ForeColor = $C.TextSub
-            $b.Font      = New-Font 9.5 ([System.Drawing.FontStyle]::Regular)
-            $b.FlatAppearance.MouseOverBackColor = $C.AccentSoft
-            $b.FlatAppearance.MouseDownBackColor = $C.AccentSoft
-        }
+        # 纯文字 + 浏览器图标，不再画边框/填充；选中项只改文字颜色。
+        $b.BackColor = $C.Paper
+        $b.ForeColor = $(if ($pair.On) { $C.Accent } else { $C.TextSub })
+        $b.Font      = $script:BrowserFont
+        $b.FlatAppearance.MouseOverBackColor = $C.Paper
+        $b.FlatAppearance.MouseDownBackColor = $C.Paper
     }
+}
+
+# 从浏览器 exe 取图标，按当前字体高度缩放；取不到时给一个同尺寸的圆点兜底。
+function Get-BrowserIconBitmap {
+    param([string]$Kind, [int]$Size)
+    $Size = [Math]::Max(1, $Size)
+    $bmp = New-Object System.Drawing.Bitmap($Size, $Size)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    try {
+        $info = Get-WebBrowserInfo $Kind
+        if ($info.Exe -and (Test-Path -LiteralPath $info.Exe)) {
+            $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($info.Exe)
+            if ($ico) {
+                $src = $ico.ToBitmap()
+                $g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $Size, $Size)))
+                $src.Dispose()
+                $ico.Dispose()
+                $g.Dispose()
+                return $bmp
+            }
+        }
+    } catch { }
+    $dot = $(if ($Kind -eq 'chrome') { [System.Drawing.Color]::FromArgb(66, 133, 244) }
+             else { [System.Drawing.Color]::FromArgb(0, 120, 212) })
+    $brush = New-Object System.Drawing.SolidBrush($dot)
+    $g.FillEllipse($brush, 1, 1, ($Size - 2), ($Size - 2))
+    $brush.Dispose()
+    $g.Dispose()
+    return $bmp
 }
 
 # Panel 的 DoubleBuffered 是 protected 属性；自绘刊头必须开双缓冲，
@@ -1693,7 +1825,7 @@ function Set-DarkCaption {
 $script:form = New-Object System.Windows.Forms.Form
 $script:form.AutoScaleMode   = [System.Windows.Forms.AutoScaleMode]::None   # 所有尺寸已由 S() 按 DPI 换算，禁止二次缩放
 $script:form.Text            = $script:WinTitle
-$script:form.ClientSize      = New-Object System.Drawing.Size((S 720), (S 384))
+$script:form.ClientSize      = New-Object System.Drawing.Size((S 546), (S 356))
 $script:form.FormBorderStyle = 'FixedSingle'      # 固定尺寸，不可拉伸
 $script:form.MaximizeBox     = $false
 # MinimizeBox 必须为 $true —— 否则任务栏图标"再点一次"无法最小化窗口。
@@ -1728,14 +1860,18 @@ $script:header.Add_Paint({
     $line = New-Object System.Drawing.SolidBrush($C.Accent)
     $e.Graphics.FillRectangle($line, 0, ($s.Height - (S 2)), $s.Width, (S 2))
     $line.Dispose()
-    # 状态灯：运行绿 / 启动灰 / 停止红
-    $dot = switch ($script:uiState) {
-        'run'   { $C.Green }
-        'start' { $C.Gray }
-        default { $C.Danger }
+    # 状态灯：运行绿 / 启动灰 / 停止红；服务已监听但 Web UI 未就绪时用蓝/琥珀
+    if ($script:uiState -eq 'run' -and $script:webUiPhase -ne 'idle') {
+        $dot = $(if ($script:webUiPhase -eq 'ready') { $C.Amber } else { $C.Accent })
+    } else {
+        $dot = switch ($script:uiState) {
+            'run'   { $C.Green }
+            'start' { $C.Gray }
+            default { $C.Danger }
+        }
     }
     $sb = New-Object System.Drawing.SolidBrush($dot)
-    $e.Graphics.FillEllipse($sb, (S 436), (S 28), (S 11), (S 11))
+    $e.Graphics.FillEllipse($sb, (S 292), (S 28), (S 11), (S 11))
     $sb.Dispose()
 })
 $script:form.Controls.Add($script:header)
@@ -1746,8 +1882,8 @@ $labApp.Font      = New-Font 20 ([System.Drawing.FontStyle]::Bold) $script:Displ
 $labApp.ForeColor = $C.White
 $labApp.BackColor = $C.Ink
 $labApp.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$labApp.Location  = New-Object System.Drawing.Point((S 24), (S 14))
-$labApp.Size      = New-Object System.Drawing.Size((S 380), (S 40))
+$labApp.Location  = New-Object System.Drawing.Point((S 18), (S 14))
+$labApp.Size      = New-Object System.Drawing.Size((S 270), (S 40))
 $script:header.Controls.Add($labApp)
 
 $labSub = New-Object System.Windows.Forms.Label
@@ -1756,8 +1892,8 @@ $labSub.Font      = New-Font 10.5
 $labSub.ForeColor = $C.HeaderSub
 $labSub.BackColor = $C.Ink
 $labSub.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$labSub.Location  = New-Object System.Drawing.Point((S 24), (S 52))
-$labSub.Size      = New-Object System.Drawing.Size((S 300), (S 20))
+$labSub.Location  = New-Object System.Drawing.Point((S 18), (S 52))
+$labSub.Size      = New-Object System.Drawing.Size((S 240), (S 20))
 $script:header.Controls.Add($labSub)
 
 $script:labStatus = New-Object System.Windows.Forms.Label
@@ -1766,8 +1902,8 @@ $script:labStatus.Font      = New-Font 22 ([System.Drawing.FontStyle]::Bold)
 $script:labStatus.ForeColor = $C.White
 $script:labStatus.BackColor = $C.Ink
 $script:labStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labStatus.Location  = New-Object System.Drawing.Point((S 454), (S 14))
-$script:labStatus.Size      = New-Object System.Drawing.Size((S 200), (S 38))
+$script:labStatus.Location  = New-Object System.Drawing.Point((S 306), (S 14))
+$script:labStatus.Size      = New-Object System.Drawing.Size((S 150), (S 38))
 $script:header.Controls.Add($script:labStatus)
 
 $script:labDetail = New-Object System.Windows.Forms.Label
@@ -1775,8 +1911,9 @@ $script:labDetail.Font      = New-Font 9
 $script:labDetail.ForeColor = $C.HeaderSub
 $script:labDetail.BackColor = $C.Ink
 $script:labDetail.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labDetail.Location  = New-Object System.Drawing.Point((S 454), (S 54))
-$script:labDetail.Size      = New-Object System.Drawing.Size((S 230), (S 18))
+$script:labDetail.AutoEllipsis = $true
+$script:labDetail.Location  = New-Object System.Drawing.Point((S 306), (S 54))
+$script:labDetail.Size      = New-Object System.Drawing.Size((S 150), (S 18))
 $script:header.Controls.Add($script:labDetail)
 
 # ---- 自绘「最小化」按钮（右上角，浮在刊头之上）----
@@ -1786,7 +1923,7 @@ $script:header.Controls.Add($script:labDetail)
 # 行为：点击 → 窗体最小化到**任务栏**（WindowState=Minimized），不是最小化到托盘。
 $script:btnMin = New-Object System.Windows.Forms.Panel
 $script:btnMin.Size      = New-Object System.Drawing.Size((S 32), (S 24))
-$script:btnMin.Location  = New-Object System.Drawing.Point((S 664), (S 20))
+$script:btnMin.Location  = New-Object System.Drawing.Point((S 510), (S 20))
 $script:btnMin.BackColor = $C.Ink
 $script:btnMin.Cursor    = [System.Windows.Forms.Cursors]::Hand
 $script:btnMin.Tag       = @{ Hover = 0.0 }
@@ -1820,118 +1957,24 @@ $script:AnimTargets[$script:btnMin] = 0.0
 $script:form.Controls.Add($script:btnMin)
 $script:btnMin.BringToFront()
 
-# ---------------------------------------------------------------- 信息带 --
-$script:labAddrCap = New-Object System.Windows.Forms.Label
-$script:labAddrCap.Text      = '本地访问'
-$script:labAddrCap.Font      = New-Font 9.5
-$script:labAddrCap.ForeColor = $C.TextMute
-$script:labAddrCap.BackColor = $C.Paper
-$script:labAddrCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labAddrCap.Location  = New-Object System.Drawing.Point((S 24), (S 116))
-$script:labAddrCap.Size      = New-Object System.Drawing.Size((S 300), (S 18))
-$script:form.Controls.Add($script:labAddrCap)
+# ------------------------------------------------------------ 四块信息带 --
+# 一行四块：系统资源 | DSH 版本 | 浏览器 | 账户余额
+# 块之间用 1px 发丝竖线分隔，不用卡片。
+# ---- 第 1 块：系统资源（纵向三行） ----
+$script:labResCap = New-Object System.Windows.Forms.Label
+$script:labResCap.Text      = '系统资源'
+$script:labResCap.Font      = New-Font 9.5
+$script:labResCap.ForeColor = $C.TextMute
+$script:labResCap.BackColor = $C.Paper
+$script:labResCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labResCap.Location  = New-Object System.Drawing.Point((S 14), (S 116))
+$script:labResCap.Size      = New-Object System.Drawing.Size((S 128), (S 18))
+$script:form.Controls.Add($script:labResCap)
 
-$script:FontAddrMono = New-Object System.Drawing.Font('Consolas', [float]10, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-$script:FontAddrCn   = New-Font 10
-
-$script:labAddr = New-Object System.Windows.Forms.Label
-$script:labAddr.Text      = '检测服务状态…'
-$script:labAddr.Font      = $script:FontAddrCn
-$script:labAddr.ForeColor = $C.TextSub
-$script:labAddr.BackColor = $C.Paper
-$script:labAddr.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labAddr.AutoEllipsis = $true
-$script:labAddr.Location  = New-Object System.Drawing.Point((S 24), (S 138))
-$script:labAddr.Size      = New-Object System.Drawing.Size((S 400), (S 22))
-$script:form.Controls.Add($script:labAddr)
-
-# 两栏之间的发丝竖线：把「访问地址」和「余额」分开，不用卡片
-$vline = New-Object System.Windows.Forms.Panel
-$vline.Location  = New-Object System.Drawing.Point((S 436), (S 112))
-$vline.Size      = New-Object System.Drawing.Size(1, (S 72))
-$vline.BackColor = $C.Line
-$script:form.Controls.Add($vline)
-
-$script:labBalCap = New-Object System.Windows.Forms.Label
-$script:labBalCap.Text      = '账户余额'
-$script:labBalCap.Font      = New-Font 9.5
-$script:labBalCap.ForeColor = $C.TextMute
-$script:labBalCap.BackColor = $C.Paper
-$script:labBalCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labBalCap.Location  = New-Object System.Drawing.Point((S 452), (S 116))
-$script:labBalCap.Size      = New-Object System.Drawing.Size((S 116), (S 18))
-$script:form.Controls.Add($script:labBalCap)
-
-$script:labBal = New-Object System.Windows.Forms.Label
-$script:labBal.Font      = New-Object System.Drawing.Font('Consolas', [float]26, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
-$script:labBal.ForeColor = $C.TextMain
-$script:labBal.BackColor = $C.Paper
-$script:labBal.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labBal.AutoEllipsis = $true
-$script:labBal.Location  = New-Object System.Drawing.Point((S 452), (S 140))
-$script:labBal.Size      = New-Object System.Drawing.Size((S 230), (S 44))
-$script:labBal.Text      = '—'
-$script:form.Controls.Add($script:labBal)
-
-# 刷新期间在余额标题右侧显示的小字提示：不占主数值位置，不打断旧值显示。
-$script:labBalBusy = New-Object System.Windows.Forms.Label
-$script:labBalBusy.Text      = '获取中…'
-$script:labBalBusy.Font      = New-Font 8
-$script:labBalBusy.ForeColor = $C.TextMute
-$script:labBalBusy.BackColor = $C.Paper
-$script:labBalBusy.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
-$script:labBalBusy.AutoEllipsis = $true
-$script:labBalBusy.Location  = New-Object System.Drawing.Point((S 574), (S 116))
-$script:labBalBusy.Size      = New-Object System.Drawing.Size((S 48), (S 18))
-$script:labBalBusy.Visible   = $false
-$script:form.Controls.Add($script:labBalBusy)
-
-$script:btnRefresh = New-FlatButton (S 628) (S 110) (S 68) (S 28) '刷新' `
-    $C.Surface $C.Accent $C.AccentSoft $C.Line 9.5 { Start-BalanceQuery; Update-Ui }
-$script:btnRefresh.TabIndex = 1
-$script:form.Controls.Add($script:btnRefresh)
-
-$formLine = New-Hairline (S 24) (S 190) (S 672)
-$script:form.Controls.Add($formLine)
-
-# ---------------------------------------------------------------- 操作区 --
-$script:btnPrimary = New-FlatButton (S 24) (S 206) (S 672) (S 58) '打开 Web UI' `
-    $C.Accent $C.White $C.AccentDeep -Size 15 -OnClick {
-        if ($script:uiState -eq 'run') { Open-WebUi }
-        elseif ($script:uiState -ne 'start') { Invoke-StartHarness }
-    }
-$script:btnPrimary.TabIndex = 0
-$script:form.Controls.Add($script:btnPrimary)
-
-$script:btnTopUp = New-FlatButton (S 24) (S 280) (S 330) (S 46) '充值网页' `
-    $C.Surface $C.TextMain $C.AccentSoft $C.Line 12 { Open-TopUpPage }
-$script:btnTopUp.TabIndex = 2
-$script:form.Controls.Add($script:btnTopUp)
-
-$script:btnRestart = New-FlatButton (S 366) (S 280) (S 330) (S 46) '重启 Harness' `
-    $C.Surface $C.TextMain $C.AccentSoft $C.Line 12 { Restart-Harness }
-$script:btnRestart.TabIndex = 3
-$script:form.Controls.Add($script:btnRestart)
-
-# 停止/启动中的占位提示：取代隐藏的「重启 Harness」，避免按钮区出现空洞
-$script:labHint = New-Object System.Windows.Forms.Label
-$script:labHint.Font      = New-Font 10.5
-$script:labHint.ForeColor = $C.TextMute
-$script:labHint.BackColor = $C.Paper
-$script:labHint.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-$script:labHint.Location  = New-Object System.Drawing.Point((S 366), (S 280))
-$script:labHint.Size      = New-Object System.Drawing.Size((S 330), (S 46))
-$script:labHint.Visible   = $false
-$script:form.Controls.Add($script:labHint)
-
-# ---------------------------------------------------------------- 资源占用 --
-# 紧凑单行，放在信息带左列地址下方：CPU / 内存 / 磁盘 各一组 “DSH/总” 百分比。
-# 颜色只作用于数字：DSH 按自身占比、总量按系统总量，阈值 <60 绿 / 60–84 琥珀 / ≥85 红。
-# 不再画进度条，GB 细节放进悬停提示。
-$script:ResFont = New-Font 9
+$script:ResFont = New-Font 9.5
 $script:resLine = New-Object System.Windows.Forms.Panel
-$script:resLine.Location  = New-Object System.Drawing.Point((S 24), (S 164))
-$script:resLine.Size      = New-Object System.Drawing.Size((S 400), (S 20))
+$script:resLine.Location  = New-Object System.Drawing.Point((S 14), (S 136))
+$script:resLine.Size      = New-Object System.Drawing.Size((S 128), (S 60))
 $script:resLine.BackColor = $C.Paper
 Enable-DoubleBuffer $script:resLine
 $script:resLine.Add_Paint({
@@ -1939,11 +1982,9 @@ $script:resLine.Add_Paint({
     $g = $e.Graphics
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
-    $h = [float]$s.Height
     $fmt = New-Object System.Drawing.StringFormat
     $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
     $fmt.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
-
     $mute = New-Object System.Drawing.SolidBrush($C.TextMute)
 
     $cpuDshText = if ($null -ne $script:perfCpuDsh) { '{0:0}%' -f $script:perfCpuDsh } else { '—' }
@@ -1962,35 +2003,33 @@ $script:resLine.Add_Paint({
     $diskTotColor = if ($null -ne $script:perfDiskTotal) { Get-UsageColor $script:perfDiskTotal } else { $C.TextMute }
 
     $items = @(
-        @{ Label='CPU';  X=0;   Dsh=$cpuDshText;  DshColor=$cpuDshColor;  Tot=$cpuTotText;  TotColor=$cpuTotColor },
-        @{ Label='内存'; X=130; Dsh=$memDshText;  DshColor=$memDshColor;  Tot=$memTotText;  TotColor=$memTotColor },
-        @{ Label='磁盘'; X=260; Dsh=$diskDshText; DshColor=$diskDshColor; Tot=$diskTotText; TotColor=$diskTotColor }
+        @{ Label='CPU';  Dsh=$cpuDshText;  DshColor=$cpuDshColor;  Tot=$cpuTotText;  TotColor=$cpuTotColor },
+        @{ Label='内存'; Dsh=$memDshText;  DshColor=$memDshColor;  Tot=$memTotText;  TotColor=$memTotColor },
+        @{ Label='磁盘'; Dsh=$diskDshText; DshColor=$diskDshColor; Tot=$diskTotText; TotColor=$diskTotColor }
     )
-    foreach ($it in $items) {
-        $cursor = [float](S $it.X)
-        $gap = [float](S 4)
-        # 标签
-        $sz = $g.MeasureString($it.Label, $script:ResFont)
+    $rowH = [float](S 20)
+    $labelW = [float](S 36)
+    $gap  = [float](S 4)
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $it = $items[$i]
+        $y = [float](S (20 * $i))
         $g.DrawString($it.Label, $script:ResFont, $mute,
-            [System.Drawing.RectangleF]::new($cursor, 0, $sz.Width + $gap, $h), $fmt)
-        $cursor += $sz.Width + $gap
-        # DSH
+            [System.Drawing.RectangleF]::new(0, $y, $labelW, $rowH), $fmt)
+        $cursor = $labelW
         $dshBrush = New-Object System.Drawing.SolidBrush($it.DshColor)
         $sz = $g.MeasureString($it.Dsh, $script:ResFont)
         $g.DrawString($it.Dsh, $script:ResFont, $dshBrush,
-            [System.Drawing.RectangleF]::new($cursor, 0, $sz.Width + $gap, $h), $fmt)
+            [System.Drawing.RectangleF]::new($cursor, $y, $sz.Width + $gap, $rowH), $fmt)
         $dshBrush.Dispose()
         $cursor += $sz.Width - (S 1)
-        # 斜杠
         $sz = $g.MeasureString('/', $script:ResFont)
         $g.DrawString('/', $script:ResFont, $mute,
-            [System.Drawing.RectangleF]::new($cursor, 0, $sz.Width + 1, $h), $fmt)
+            [System.Drawing.RectangleF]::new($cursor, $y, $sz.Width + 1, $rowH), $fmt)
         $cursor += $sz.Width - (S 2)
-        # 总量
         $totBrush = New-Object System.Drawing.SolidBrush($it.TotColor)
         $sz = $g.MeasureString($it.Tot, $script:ResFont)
         $g.DrawString($it.Tot, $script:ResFont, $totBrush,
-            [System.Drawing.RectangleF]::new($cursor, 0, $sz.Width + $gap, $h), $fmt)
+            [System.Drawing.RectangleF]::new($cursor, $y, $sz.Width + $gap, $rowH), $fmt)
         $totBrush.Dispose()
     }
 
@@ -1999,100 +2038,180 @@ $script:resLine.Add_Paint({
 
 $script:form.Controls.Add($script:resLine)
 
-# ---------------------------------------------------------------- 页脚 --
-$footLine = New-Hairline (S 24) (S 342) (S 672)
-$script:form.Controls.Add($footLine)
+$sep1 = New-Object System.Windows.Forms.Panel
+$sep1.Location  = New-Object System.Drawing.Point((S 145), (S 116))
+$sep1.Size      = New-Object System.Drawing.Size(1, (S 92))
+$sep1.BackColor = $C.Line
+$script:form.Controls.Add($sep1)
 
-# 版本、检查更新和危险操作共用页脚；余额自动刷新说明挪到「刷新」的悬停提示
+# ---- 第 2 块：DSH 版本 + 检查更新 ----
+$script:labVerCap = New-Object System.Windows.Forms.Label
+$script:labVerCap.Text      = 'DSH 版本'
+$script:labVerCap.Font      = New-Font 9.5
+$script:labVerCap.ForeColor = $C.TextMute
+$script:labVerCap.BackColor = $C.Paper
+$script:labVerCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labVerCap.Location  = New-Object System.Drawing.Point((S 148), (S 116))
+$script:labVerCap.Size      = New-Object System.Drawing.Size((S 120), (S 18))
+$script:form.Controls.Add($script:labVerCap)
+
 $script:dshVersion = Get-DshVersion
 
-# 先读上次保存的浏览器选择，再建按钮，避免首帧闪回默认值
-Load-PanelSettings
-
 $script:labVersion = New-Object System.Windows.Forms.Label
-$script:labVersion.Text      = 'DSH ' + $script:dshVersion
-$script:labVersion.Font      = New-Font 9
-$script:labVersion.ForeColor = $C.TextSub
+$script:labVersion.Text      = $script:dshVersion
+$script:labVersion.Font      = New-Object System.Drawing.Font('Consolas', [float]13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+$script:labVersion.ForeColor = $C.TextMain
 $script:labVersion.BackColor = $C.Paper
 $script:labVersion.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $script:labVersion.AutoEllipsis = $true
-$script:labVersion.Location  = New-Object System.Drawing.Point((S 24), (S 348))
+$script:labVersion.Location  = New-Object System.Drawing.Point((S 148), (S 136))
 $script:labVersion.Size      = New-Object System.Drawing.Size((S 120), (S 26))
 $script:form.Controls.Add($script:labVersion)
 
-$script:btnCheckUpdate = New-FlatButton (S 146) (S 348) (S 82) (S 26) '检查更新' `
+$script:btnCheckUpdate = New-FlatButton (S 148) (S 164) (S 72) (S 24) '检查更新' `
     $C.Paper $C.Accent $C.AccentSoft $C.Line 9.5 { Start-VersionCheck }
 $script:btnCheckUpdate.TabIndex = 4
 $script:form.Controls.Add($script:btnCheckUpdate)
 
 $script:labUpdateMsg = New-Object System.Windows.Forms.Label
-$script:labUpdateMsg.Font      = New-Font 9
+$script:labUpdateMsg.Font      = New-Font 8
 $script:labUpdateMsg.ForeColor = $C.TextMute
 $script:labUpdateMsg.BackColor = $C.Paper
 $script:labUpdateMsg.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labUpdateMsg.Location  = New-Object System.Drawing.Point((S 234), (S 348))
-$script:labUpdateMsg.Size      = New-Object System.Drawing.Size((S 120), (S 26))
+$script:labUpdateMsg.Location  = New-Object System.Drawing.Point((S 148), (S 190))
+$script:labUpdateMsg.Size      = New-Object System.Drawing.Size((S 120), (S 14))
+$script:labUpdateMsg.AutoEllipsis = $true
 $script:form.Controls.Add($script:labUpdateMsg)
 
-# Web UI 浏览器二选一：标签 + 一个带边框的分段控件。
-# 设置写入 data\panel-settings.json，面板重启后沿用；只有点击这里才会改写。
+$sep2 = New-Object System.Windows.Forms.Panel
+$sep2.Location  = New-Object System.Drawing.Point((S 271), (S 116))
+$sep2.Size      = New-Object System.Drawing.Size(1, (S 92))
+$sep2.BackColor = $C.Line
+$script:form.Controls.Add($sep2)
+
+# ---- 第 3 块：浏览器 ----
+# 先读上次保存的浏览器选择，再建按钮，避免首帧闪回默认值
+Load-PanelSettings
+
 $labBrowser = New-Object System.Windows.Forms.Label
 $labBrowser.Text      = '浏览器'
-$labBrowser.Font      = New-Font 9
+$labBrowser.Font      = New-Font 9.5
 $labBrowser.ForeColor = $C.TextMute
 $labBrowser.BackColor = $C.Paper
 $labBrowser.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$labBrowser.Location  = New-Object System.Drawing.Point((S 356), (S 348))
-$labBrowser.Size      = New-Object System.Drawing.Size((S 52), (S 26))
+$labBrowser.Location  = New-Object System.Drawing.Point((S 274), (S 116))
+$labBrowser.Size      = New-Object System.Drawing.Size((S 112), (S 18))
 $script:form.Controls.Add($labBrowser)
 
-# 分段控件：外框 + 两个无边框按钮，中间用一条发丝线分开。
-# 这样“浏览器”是标签，Edge/Chrome 是一个整体选择器，不再像三个并列词。
 $script:segBrowser = New-Object System.Windows.Forms.Panel
-$script:segBrowser.Location  = New-Object System.Drawing.Point((S 410), (S 348))
-$script:segBrowser.Size      = New-Object System.Drawing.Size((S 132), (S 26))
+$script:segBrowser.Location  = New-Object System.Drawing.Point((S 274), (S 136))
+$script:segBrowser.Size      = New-Object System.Drawing.Size((S 108), (S 72))
 $script:segBrowser.BackColor = $C.Paper
 $script:segBrowser.TabStop   = $false
 Enable-DoubleBuffer $script:segBrowser
 
-$script:btnBrowserEdge = New-FlatButton (S 1) (S 1) (S 60) (S 24) 'Edge' `
-    $C.Paper $C.TextMute $C.Surface -Size 9.5 -OnClick { Set-WebBrowser 'edge' }
+$script:BrowserFont = New-Font 12 ([System.Drawing.FontStyle]::Bold)
+$script:BrowserIconSize = [int]($script:BrowserFont.Height * 0.9)
+$script:edgeIcon = Get-BrowserIconBitmap 'edge' $script:BrowserIconSize
+$script:chromeIcon = Get-BrowserIconBitmap 'chrome' $script:BrowserIconSize
+
+$script:btnBrowserEdge = New-FlatButton (S 0) (S 0) (S 108) (S 28) 'Edge' `
+    $C.Paper $C.TextSub $C.AccentSoft -Size 12 -OnClick { Set-WebBrowser 'edge' }
 $script:btnBrowserEdge.TabIndex = 5
+$script:btnBrowserEdge.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$script:btnBrowserEdge.FlatAppearance.BorderSize = 0
+$script:btnBrowserEdge.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:btnBrowserEdge.ImageAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:btnBrowserEdge.TextImageRelation = [System.Windows.Forms.TextImageRelation]::ImageBeforeText
+$script:btnBrowserEdge.Padding = New-Object System.Windows.Forms.Padding(0)
+$script:btnBrowserEdge.Image = $script:edgeIcon
 $script:segBrowser.Controls.Add($script:btnBrowserEdge)
 
-$script:btnBrowserChrome = New-FlatButton (S 62) (S 1) (S 68) (S 24) 'Chrome' `
-    $C.Paper $C.TextMute $C.Surface -Size 9.5 -OnClick { Set-WebBrowser 'chrome' }
+$script:btnBrowserChrome = New-FlatButton (S 0) (S 42) (S 108) (S 28) 'Chrome' `
+    $C.Paper $C.TextSub $C.AccentSoft -Size 12 -OnClick { Set-WebBrowser 'chrome' }
 $script:btnBrowserChrome.TabIndex = 6
+$script:btnBrowserChrome.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$script:btnBrowserChrome.FlatAppearance.BorderSize = 0
+$script:btnBrowserChrome.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:btnBrowserChrome.ImageAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:btnBrowserChrome.TextImageRelation = [System.Windows.Forms.TextImageRelation]::ImageBeforeText
+$script:btnBrowserChrome.Padding = New-Object System.Windows.Forms.Padding(0)
+$script:btnBrowserChrome.Image = $script:chromeIcon
 $script:segBrowser.Controls.Add($script:btnBrowserChrome)
 
-$script:segBrowser.Add_Paint({
-    param($s, $e)
-    $g = $e.Graphics
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::None
-    $pen = New-Object System.Drawing.Pen($C.SegLine, [float](S 1))
-    $g.DrawRectangle($pen, 0, 0, ($s.Width - 1), ($s.Height - 1))
-    # 把两个按钮之间的缝填成发丝线；按钮本身不画边框
-    $x1 = $script:btnBrowserEdge.Right
-    $x2 = $script:btnBrowserChrome.Left
-    if ($x2 -gt $x1) {
-        $br = New-Object System.Drawing.SolidBrush($C.SegLine)
-        $g.FillRectangle($br, $x1, (S 1), ($x2 - $x1), ($s.Height - (S 2)))
-        $br.Dispose()
-    }
-    $pen.Dispose()
-})
-
 $script:form.Controls.Add($script:segBrowser)
-
 Update-BrowserUi
 
-# 危险操作退到页脚：文字按钮，不与主操作争夺注意力
-$script:btnStop = New-FlatButton (S 564) (S 348) (S 132) (S 26) '结束 Harness' `
-    $C.Paper $C.Danger $C.DangerSoft -Size 10.5 -OnClick { Exit-WithStop }
-$script:btnStop.TabIndex = 7
-$script:btnStop.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
-$script:btnStop.Padding   = New-Object System.Windows.Forms.Padding(0, 0, 2, 0)
-$script:form.Controls.Add($script:btnStop)
+$sep3 = New-Object System.Windows.Forms.Panel
+$sep3.Location  = New-Object System.Drawing.Point((S 389), (S 116))
+$sep3.Size      = New-Object System.Drawing.Size(1, (S 92))
+$sep3.BackColor = $C.Line
+$script:form.Controls.Add($sep3)
+
+# ---- 第 4 块：账户余额（刷新 + 充值） ----
+$script:labBalCap = New-Object System.Windows.Forms.Label
+$script:labBalCap.Text      = '账户余额'
+$script:labBalCap.Font      = New-Font 9.5
+$script:labBalCap.ForeColor = $C.TextMute
+$script:labBalCap.BackColor = $C.Paper
+$script:labBalCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labBalCap.Location  = New-Object System.Drawing.Point((S 392), (S 116))
+$script:labBalCap.Size      = New-Object System.Drawing.Size((S 140), (S 18))
+$script:form.Controls.Add($script:labBalCap)
+
+$script:btnRefresh = New-FlatButton (S 392) (S 184) (S 46) (S 22) '刷新' `
+    $C.Surface $C.Accent $C.AccentSoft $C.Line 8.5 { Start-BalanceQuery; Update-Ui }
+$script:btnRefresh.TabIndex = 1
+$script:form.Controls.Add($script:btnRefresh)
+
+$script:btnTopUp = New-FlatButton (S 442) (S 184) (S 40) (S 22) '充值' `
+    $C.Paper $C.Accent $C.AccentSoft -Size 8 -OnClick { Open-TopUpPage }
+$script:btnTopUp.TabIndex = 7
+$script:form.Controls.Add($script:btnTopUp)
+
+$script:labBal = New-Object System.Windows.Forms.Label
+$script:labBal.Font      = New-Object System.Drawing.Font('Consolas', [float]26, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
+$script:labBal.ForeColor = $C.TextMain
+$script:labBal.BackColor = $C.Paper
+$script:labBal.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labBal.AutoEllipsis = $true
+$script:labBal.Location  = New-Object System.Drawing.Point((S 392), (S 136))
+$script:labBal.Size      = New-Object System.Drawing.Size((S 140), (S 44))
+$script:labBal.Text      = '—'
+$script:form.Controls.Add($script:labBal)
+
+$blocksLine = New-Hairline (S 14) (S 212) (S 518)
+$script:form.Controls.Add($blocksLine)
+
+# ---------------------------------------------------------------- 操作区 --
+$script:btnPrimary = New-FlatButton (S 14) (S 222) (S 518) (S 58) '打开 Web UI' `
+    $C.Accent $C.White $C.AccentDeep -Size 15 -OnClick {
+        if ($script:uiState -eq 'run') { Open-WebUi }
+        elseif ($script:uiState -ne 'start') { Invoke-StartHarness }
+    }
+$script:btnPrimary.TabIndex = 0
+$script:form.Controls.Add($script:btnPrimary)
+
+$script:btnRestart = New-FlatButton (S 14) (S 294) (S 253) (S 46) '重启 DSH' `
+    $C.Surface $C.TextMain $C.AccentSoft $C.Line 12 { Restart-Harness }
+$script:btnRestart.TabIndex = 2
+$script:form.Controls.Add($script:btnRestart)
+
+$script:btnExit = New-FlatButton (S 279) (S 294) (S 253) (S 46) '结束 DSH' `
+    $C.Surface $C.Danger $C.DangerSoft $C.Line 12 { Exit-WithStop }
+$script:btnExit.TabIndex = 3
+$script:form.Controls.Add($script:btnExit)
+
+# 停止/启动中的占位提示：取代隐藏的「重启 DSH」，避免按钮区出现空洞
+$script:labHint = New-Object System.Windows.Forms.Label
+$script:labHint.Font      = New-Font 10.5
+$script:labHint.ForeColor = $C.TextMute
+$script:labHint.BackColor = $C.Paper
+$script:labHint.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+$script:labHint.Location  = New-Object System.Drawing.Point((S 14), (S 294))
+$script:labHint.Size      = New-Object System.Drawing.Size((S 253), (S 46))
+$script:labHint.Visible   = $false
+$script:form.Controls.Add($script:labHint)
 
 $script:tipVersion = New-Object System.Windows.Forms.ToolTip
 $script:tipVersion.SetToolTip($script:labVersion, '当前版本 ' + $script:dshVersion + '（来自 service.cmd 锁定的 checkout）')
@@ -2108,6 +2227,12 @@ $script:tipBrowser.SetToolTip($script:btnBrowserChrome, '用 Chrome 应用模式
 
 $script:tipRes = New-Object System.Windows.Forms.ToolTip
 $script:tipRes.SetToolTip($script:resLine, '格式：DSH/总；鼠标停留查看 GB 明细')
+$script:tipTopUp = New-Object System.Windows.Forms.ToolTip
+$script:tipTopUp.SetToolTip($script:btnTopUp, '打开 DeepSeek 充值页')
+$script:tipExit = New-Object System.Windows.Forms.ToolTip
+$script:tipExit.SetToolTip($script:btnExit, '结束 DSH 服务并关闭面板')
+$script:tipRestart = New-Object System.Windows.Forms.ToolTip
+$script:tipRestart.SetToolTip($script:btnRestart, '重启 DSH 服务，会话记录与密钥不会丢失')
 
 # ============================================================== 界面刷新 ==
 
@@ -2134,19 +2259,22 @@ function Update-Ui {
         }
         $script:uiState        = 'run'
         $script:startupFailed  = $false
-        $script:labStatus.Text = '运行中'
-        $script:labAddrCap.Text = '本地访问'
-        $script:labAddr.Font   = $script:FontAddrMono
-        $detail = $(if ($script:svcPid -gt 0) { 'PID ' + $script:svcPid } else { 'PID 识别中' })
-        if ($script:svcStart) { $detail += '    ' + (Format-Uptime $script:svcStart) }
-        if (-not $script:managed) { $detail += '    外部启动' }
-        $script:labDetail.Text = $detail
-        $script:labAddr.Text   = $(if ($script:webUrl) { $script:webUrl }
-                                   else { 'http://127.0.0.1:' + $script:Port + '/  令牌获取中…' })
+        $phase = Update-WebUiPhase
+        if ($phase -eq 'idle') {
+            $script:labStatus.Text = '运行中'
+            $detail = $(if ($script:svcPid -gt 0) { 'PID ' + $script:svcPid } else { 'PID 识别中' })
+            if ($script:svcStart) { $detail += '  ' + (Format-Uptime $script:svcStart) }
+            $script:labDetail.Text = $detail
+        } else {
+            # 服务已监听但 Web UI 还没出现：大字一直保持“启动中”，小字描述阶段
+            $script:labStatus.Text = '启动中'
+            $script:labDetail.Text = $(if ($phase -eq 'ready') { 'Web UI 未打开，点击「打开 Web UI」' }
+                                       elseif ($script:webUrl) { '正在打开 Web UI…' }
+                                       elseif ($script:startupStage) { $script:startupStage }
+                                       else { '正在等待访问令牌…' })
+        }
     } else {
         $script:svcPid = 0
-        $script:labAddrCap.Text = $(if ($script:startupFailed) { '启动结果' } else { '本地访问' })
-        $script:labAddr.Font = $script:FontAddrCn
         if ($script:uiState -ne 'start') {
             $script:uiState = 'stop'
             if ($script:startupFailed) {
@@ -2156,22 +2284,18 @@ function Update-Ui {
                 $script:labStatus.Text = '已停止'
                 $script:labDetail.Text = '点击下方按钮启动服务'
             }
-            $script:labAddr.Text = '服务未启动'
         } else {
             # 启动过程由 Start-HarnessService 的 1 秒轮询维护 stage/elapsed
-            $script:labStatus.Text = '正在启动'
-            $script:labAddrCap.Text = '启动进度'
-            $script:labDetail.Text = $(if ($script:startupElapsed -gt 0) { '已用 ' + $script:startupElapsed + ' 秒' }
-                                       else { '正在准备启动…' })
-            $script:labAddr.Text   = $(if ($script:startupStage) { $script:startupStage }
+            $script:labStatus.Text = '启动中'
+            $script:labDetail.Text = $(if ($script:startupStage) { $script:startupStage }
                                        else { '正在启动服务进程…' })
         }
     }
 
-    # 余额区（不再显示更新时间；余额不足时把提示放在标题上）
-    if ($script:labBalBusy.Visible -ne $script:balRefreshing) {
-        $script:labBalBusy.Visible = $script:balRefreshing
-    }
+    # “正在重启”时不显示状态详情行；重启结束、状态切回启动/运行后恢复。
+    $script:labDetail.Visible = ($script:labStatus.Text -ne '正在重启')
+
+    # 余额区（不再显示更新时间或“获取中”；余额不足时把提示放在标题上）
     switch ($script:balanceState) {
         'ok' {
             $sym = Get-CurrencySymbol $script:balCurrency
@@ -2206,11 +2330,11 @@ function Update-Ui {
         }
     }
 
-    # 页脚版本检查状态
+    # 版本块检查状态
     switch ($script:verState) {
         'checking' {
-            $script:labUpdateMsg.Text      = '检查中…'
-            $script:labUpdateMsg.ForeColor = $C.TextMute
+            # 按钮本身已显示“检查中…”，下面不再重复
+            $script:labUpdateMsg.Text      = ''
             $script:btnCheckUpdate.Text    = '检查中…'
         }
         'latest' {
@@ -2220,7 +2344,7 @@ function Update-Ui {
             $script:btnCheckUpdate.Text    = '检查更新'
         }
         'outdated' {
-            $script:labUpdateMsg.Text      = '发现 ' + $script:verLatest
+            $script:labUpdateMsg.Text      = 'latest:' + $script:verLatest
             $script:labUpdateMsg.ForeColor = $C.Accent
             $script:btnCheckUpdate.Text    = '检查更新'
         }
@@ -2235,27 +2359,41 @@ function Update-Ui {
         }
     }
 
-    # 主操作 / 次操作 / 页脚随运行状态切换
+    # 主操作 / 次操作随运行状态切换
     switch ($script:uiState) {
         'run' {
-            $script:btnPrimary.Text     = '打开 Web UI'
-            $script:btnPrimary.Enabled  = $true
-            $script:btnPrimary.BackColor = $C.Accent
-            $script:btnPrimary.ForeColor = $C.White
-            $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentDeep
-            $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentDeep
-            $script:btnRestart.Visible  = $true
-            $script:labHint.Visible     = $false
-            $script:btnStop.Text        = '结束 Harness'
-            $script:btnStop.ForeColor   = $C.Danger
-            $script:btnStop.FlatAppearance.MouseOverBackColor = $C.DangerSoft
+            if ($script:webUiPhase -eq 'waiting' -or $script:webUiPhase -eq 'opening') {
+                $script:btnPrimary.Text = '启动中…'
+                if ($script:startupElapsed -gt 0) {
+                    $script:btnPrimary.Text = '启动中…' + $script:startupElapsed + 's'
+                }
+                $script:btnPrimary.Enabled  = $true
+                $script:btnPrimary.BackColor = $C.Gray
+                $script:btnPrimary.ForeColor = $C.White
+                $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.Gray
+                $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.Gray
+            } else {
+                $script:btnPrimary.Text     = '打开 Web UI'
+                $script:btnPrimary.Enabled  = $true
+                $script:btnPrimary.BackColor = $C.Accent
+                $script:btnPrimary.ForeColor = $C.White
+                $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentDeep
+                $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentDeep
+            }
+            $script:btnRestart.Visible = $true
+            $script:btnRestart.Text    = '重启 DSH'
+            $script:btnExit.Visible    = $true
+            $script:btnExit.Text       = '结束 DSH'
+            $script:btnExit.ForeColor  = $C.Danger
+            $script:btnExit.FlatAppearance.MouseOverBackColor = $C.DangerSoft
+            $script:labHint.Visible    = $false
         }
         'start' {
             # 故意保持 Enabled，否则 WinForms 会把文字强制画成灰色、对比度很差；
             # 点击回调里已有 uiState -eq 'start' 的守卫，不会误触发。
-            $script:btnPrimary.Text     = '正在启动…'
+            $script:btnPrimary.Text     = '启动中…'
             if ($script:startupElapsed -gt 0) {
-                $script:btnPrimary.Text = '正在启动… ' + $script:startupElapsed + 's'
+                $script:btnPrimary.Text = '启动中…' + $script:startupElapsed + 's'
             }
             $script:btnPrimary.Enabled  = $true
             $script:btnPrimary.BackColor = $C.Gray
@@ -2263,11 +2401,12 @@ function Update-Ui {
             $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.Gray
             $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.Gray
             $script:btnRestart.Visible  = $false
+            $script:btnExit.Visible     = $true
+            $script:btnExit.Text        = '关闭面板'
+            $script:btnExit.ForeColor   = $C.TextSub
+            $script:btnExit.FlatAppearance.MouseOverBackColor = $C.AccentSoft
             $script:labHint.Text        = '首次启动通常 10–20 秒'
             $script:labHint.Visible     = $true
-            $script:btnStop.Text        = '关闭面板'
-            $script:btnStop.ForeColor   = $C.TextSub
-            $script:btnStop.FlatAppearance.MouseOverBackColor = $C.AccentSoft
         }
         default {
             $script:btnPrimary.Text     = '启动服务'
@@ -2277,12 +2416,13 @@ function Update-Ui {
             $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentDeep
             $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentDeep
             $script:btnRestart.Visible  = $false
+            $script:btnExit.Visible     = $true
+            $script:btnExit.Text        = '关闭面板'
+            $script:btnExit.ForeColor   = $C.TextSub
+            $script:btnExit.FlatAppearance.MouseOverBackColor = $C.AccentSoft
             $script:labHint.Text        = $(if ($script:startupFailed) { '可再次点击上方按钮重试' }
                                            else { '服务已停止' })
             $script:labHint.Visible     = $true
-            $script:btnStop.Text        = '关闭面板'
-            $script:btnStop.ForeColor   = $C.TextSub
-            $script:btnStop.FlatAppearance.MouseOverBackColor = $C.AccentSoft
         }
     }
 
@@ -2290,8 +2430,9 @@ function Update-Ui {
     Update-ResourceUi
 
     # 状态灯只在状态切换时重画；每 3 秒无条件 Invalidate 会让圆点闪一下。
-    if ($script:lastDotState -ne $script:uiState) {
-        $script:lastDotState = $script:uiState
+    $dotKey = $script:uiState + '|' + $script:webUiPhase
+    if ($script:lastDotState -ne $dotKey) {
+        $script:lastDotState = $dotKey
         try { $script:header.Invalidate() } catch { }
     }
 }
@@ -2307,6 +2448,19 @@ $script:statusTimer.Add_Tick({ Receive-VersionResult; Receive-BalanceResult; Rec
 $script:balTimer = New-Object System.Windows.Forms.Timer
 $script:balTimer.Interval = $script:BalanceInterval * 1000
 $script:balTimer.Add_Tick({ Start-BalanceQuery; Update-Ui })
+
+# 启动读秒：1 秒一次，只更新主按钮的“启动中…Ns”，不跑完整 Update-Ui
+$script:startupTimer = New-Object System.Windows.Forms.Timer
+$script:startupTimer.Interval = 1000
+$script:startupTimer.Add_Tick({
+    if ($script:webUiPhase -ne 'waiting' -and $script:webUiPhase -ne 'opening') { return }
+    if (-not $script:startupStartedAt) { return }
+    $e = [int]((Get-Date) - $script:startupStartedAt).TotalSeconds
+    if ($e -ne $script:startupElapsed) {
+        $script:startupElapsed = $e
+        $script:btnPrimary.Text = '启动中…' + $e + 's'
+    }
+})
 
 # 动效：16ms 推进所有悬停过渡（约 60fps，约 120ms 完成）
 $script:animTimer = New-Object System.Windows.Forms.Timer
@@ -2446,7 +2600,7 @@ $script:form.Add_FormClosing({
         $null = Close-WebUiBrowser                      # 服务已停，一并关掉 Web UI 页面
         return
     }
-    # 用户发起的关闭（Alt+F4 等）：与页脚结束按钮一致，先二次确认
+    # 用户发起的关闭（Alt+F4 等）：与次操作结束按钮一致，先二次确认
     $e.Cancel = $true
     try {
         $mi = [System.Windows.Forms.MethodInvoker]{ Exit-WithStop }
@@ -2492,6 +2646,7 @@ if (-not $createdNew) {
 Write-Log ('面板启动 缩放=' + $script:Scale)
 $script:statusTimer.Start()
 $script:balTimer.Start()
+$script:startupTimer.Start()
 $script:animTimer.Start()
 Update-ResourceMetrics
 
@@ -2517,18 +2672,28 @@ if ((Get-ServicePid) -eq 0) {
     $script:webUrl  = Get-UrlFromLog
     $script:uiState = 'run'
     $script:form.Add_Shown({
-        Start-BalanceQuery
-        Update-Ui
-        Start-DiskUsageScan
-        [System.Windows.Forms.Application]::DoEvents()
-        # 仅当此时没有已打开的 Web UI **应用窗口**时才开，避免重复标签页；
-        # 普通浏览器窗口里的 DSH 标签不算（否则接管时会被误跳过）。
+        # 先判断是否已有应用窗口，避免第一拍 Update-Ui 闪一下“运行中”
         $alreadyOpen = $false
         try {
             $bn = @('msedge', 'chrome', 'firefox', 'brave', 'opera', 'vivaldi', '360se', '360Chrome')
             $alreadyOpen = @(Get-Process -ErrorAction SilentlyContinue |
                 Where-Object { $bn -contains $_.ProcessName -and $_.MainWindowTitle -match $script:WebUiTitlePattern }).Count -gt 0
         } catch { }
+        if ($alreadyOpen) {
+            $script:webUiPhase        = 'idle'
+            $script:webUiPhaseStarted = $null
+        } else {
+            $script:startupStartedAt = Get-Date
+            $script:startupElapsed   = 0
+            $script:webUiPhase        = 'opening'
+            $script:webUiPhaseStarted = Get-Date
+            $script:webUiLaunchDone   = $false
+        }
+
+        Start-BalanceQuery
+        Update-Ui
+        Start-DiskUsageScan
+        [System.Windows.Forms.Application]::DoEvents()
         if ($alreadyOpen) {
             Write-Log '接管已有服务：检测到 Web UI 页面已打开，跳过自动打开'
         } else {

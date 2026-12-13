@@ -24,7 +24,8 @@ set "NPXROOT=%ROOT%\npm-cache\_npx"
 set "LOGDIR=%ROOT%\logs"
 set "LOGFILE=%LOGDIR%\panel-service.log"
 set "WORKDIR=%ROOT%\workspace"
-set "PINNED=63d4cff42d507497"
+rem PINNED: optional checkout dir under %NPXROOT% to pin an exact version; empty = newest usable checkout.
+set "PINNED="
 set "DSHBIN="
 
 if not exist "%LOGDIR%" mkdir "%LOGDIR%" >nul 2>&1
@@ -60,7 +61,7 @@ if errorlevel 1 (
     echo [service] node/npx not found in PATH >> "%LOGFILE%"
     goto :eof
 )
-npx --yes @deepseek-ai/dsh@0.2.2-rc.5 web --no-open > "%LOGFILE%" 2>&1
+npx --yes @deepseek-ai/dsh@0.3.0-rc.1 web --no-open > "%LOGFILE%" 2>&1
 goto :eof
 
 :run_local
