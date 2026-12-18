@@ -13,10 +13,10 @@
    缩放因子换算，因此改缩放比例不会错位。
 
  窗口结构（单页，546×356 设计单位；字号不随宽度缩小）
-   深墨刊头：产品名 + 运行状态（含 PID / 运行时长 / 是否外部启动）
+   深墨刊头：产品名 + 运行状态（含 PID / 运行时长）
    四块信息带：系统资源（CPU/内存/磁盘纵向）｜DSH 版本 + 检查更新｜浏览器｜账户余额（刷新/充值）
    主操作条：打开 Web UI（停止态变为启动服务）
-   次操作：重启 DSH / 结束 DSH（停止态为关闭面板）
+   次操作：重启 DSH / 结束 DSH / 结束并关闭（停止态为关闭面板）
    右上角自绘最小化按钮（无系统 X，ControlBox=false）。
 
  Web UI 浏览器
@@ -25,8 +25,8 @@
 
  关闭行为
    右上角没有 X，也不提供任何系统关闭按钮（ControlBox=false）。
-   唯一的关闭途径是次操作「结束 DSH / 关闭面板」：先弹出二次确认，确认后
-   停止服务并关闭面板；取消则面板保持打开、服务继续运行。非用户发起的关闭
+   关闭途径是次操作「结束并关闭 / 关闭面板」：先弹出二次确认，确认后
+   停止服务并关闭面板；「结束 DSH」只停服务并关闭 Web UI，面板保持打开。非用户发起的关闭
    （任务管理器结束、系统关机）会直接停止服务后退出，不弹确认框，也不留下
    无主后台进程。没有托盘图标、没有最小化到托盘功能。
 
@@ -1432,6 +1432,7 @@ function Open-TopUpPage {
 
 # 二次确认对话框：默认焦点与默认按钮都在「取消」，回车与 Esc 都等于取消
 function Confirm-StopService {
+    param([switch]$KeepPanel)
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.AutoScaleMode    = [System.Windows.Forms.AutoScaleMode]::None
     $dlg.Text            = $script:WinTitle
@@ -1448,16 +1449,21 @@ function Confirm-StopService {
         try { $dlg.Icon = New-Object System.Drawing.Icon($script:IcoFile) } catch { }
     }
 
-    # 按当前状态决定文案：运行中 = 结束服务；启动中 = 取消启动；已停止 = 关闭面板。
+    # 按当前状态决定文案：KeepPanel 只停服务，不关闭面板。
     # 确认框只保留标题 + 按钮，不再堆解释性段落。
     switch ($script:uiState) {
         'run' {
-            $dlgTitle = '确认结束 DSH 服务？'
-            $yesText  = '结束服务'
+            if ($KeepPanel) {
+                $dlgTitle = '确认结束 DSH 服务？'
+                $yesText  = '结束服务'
+            } else {
+                $dlgTitle = '确认结束 DSH 服务并关闭面板？'
+                $yesText  = '结束并关闭'
+            }
             $yesColor = $C.Danger
         }
         'start' {
-            $dlgTitle = '取消启动并关闭面板？'
+            $dlgTitle = $(if ($KeepPanel) { '取消启动？' } else { '取消启动并关闭面板？' })
             $yesText  = '取消启动'
             $yesColor = $C.Danger
         }
@@ -1516,7 +1522,21 @@ function Confirm-StopService {
     return $ok
 }
 
-# 结束服务并关闭面板（次操作「结束 DSH / 关闭面板」的点击回调）
+# 只结束 DSH 服务并关闭 Web UI，面板保留打开（次操作「结束 DSH」）
+function Stop-DshOnly {
+    if ($script:exiting) { return }
+    if ($script:uiState -eq 'stop') { return }
+    if (-not (Confirm-StopService -KeepPanel)) { return }
+    Write-Log ('用户确认结束 DSH 服务（不关闭面板，状态=' + $script:uiState + '）')
+    Stop-HarnessService
+    $null = Close-WebUiBrowser
+    $script:uiState = 'stop'
+    $script:startupFailed = $false
+    $script:startupStage = ''
+    Update-Ui
+}
+
+# 结束服务并关闭面板（次操作「结束并关闭 / 关闭面板」）
 function Exit-WithStop {
     if ($script:exiting) { return }
     if (-not (Confirm-StopService)) { return }     # 取消则什么都不做
@@ -1701,7 +1721,7 @@ function Receive-VersionResult {
 #   · 深墨刊头 —— 运行状态是唯一的大字号主角，不再把所有信息都装进同质卡片
 #   · 浅色操作台 —— 发丝线分隔，方角操作条，不用阴影/渐变/大圆角
 #   · 单一强调色 —— DSH 品牌蓝 #4D6BFE，只给主操作和关键数字
-#   · 次操作与危险操作降低视觉权重：重启在左，结束服务在右
+#   · 次操作与危险操作降低视觉权重：重启 / 结束 / 结束并关闭三键并排
 #   · 技能库已移除（页面、按钮、桥接与相关数据全部删除）
 
 # 扁平按钮：方角、单色、悬停只换底色。使用真实 Button 以保留 Tab 焦点与回车触发。
@@ -2070,7 +2090,7 @@ $script:form.Controls.Add($script:labVersion)
 
 $script:btnCheckUpdate = New-FlatButton (S 148) (S 164) (S 72) (S 24) '检查更新' `
     $C.Paper $C.Accent $C.AccentSoft $C.Line 9.5 { Start-VersionCheck }
-$script:btnCheckUpdate.TabIndex = 4
+$script:btnCheckUpdate.TabIndex = 5
 $script:form.Controls.Add($script:btnCheckUpdate)
 
 $script:labUpdateMsg = New-Object System.Windows.Forms.Label
@@ -2117,7 +2137,7 @@ $script:chromeIcon = Get-BrowserIconBitmap 'chrome' $script:BrowserIconSize
 
 $script:btnBrowserEdge = New-FlatButton (S 0) (S 0) (S 108) (S 28) 'Edge' `
     $C.Paper $C.TextSub $C.AccentSoft -Size 12 -OnClick { Set-WebBrowser 'edge' }
-$script:btnBrowserEdge.TabIndex = 5
+$script:btnBrowserEdge.TabIndex = 6
 $script:btnBrowserEdge.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
 $script:btnBrowserEdge.FlatAppearance.BorderSize = 0
 $script:btnBrowserEdge.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2129,7 +2149,7 @@ $script:segBrowser.Controls.Add($script:btnBrowserEdge)
 
 $script:btnBrowserChrome = New-FlatButton (S 0) (S 42) (S 108) (S 28) 'Chrome' `
     $C.Paper $C.TextSub $C.AccentSoft -Size 12 -OnClick { Set-WebBrowser 'chrome' }
-$script:btnBrowserChrome.TabIndex = 6
+$script:btnBrowserChrome.TabIndex = 7
 $script:btnBrowserChrome.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
 $script:btnBrowserChrome.FlatAppearance.BorderSize = 0
 $script:btnBrowserChrome.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
@@ -2166,7 +2186,7 @@ $script:form.Controls.Add($script:btnRefresh)
 
 $script:btnTopUp = New-FlatButton (S 442) (S 184) (S 40) (S 22) '充值' `
     $C.Paper $C.Accent $C.AccentSoft -Size 8 -OnClick { Open-TopUpPage }
-$script:btnTopUp.TabIndex = 7
+$script:btnTopUp.TabIndex = 8
 $script:form.Controls.Add($script:btnTopUp)
 
 $script:labBal = New-Object System.Windows.Forms.Label
@@ -2192,26 +2212,20 @@ $script:btnPrimary = New-FlatButton (S 14) (S 222) (S 518) (S 58) '打开 Web UI
 $script:btnPrimary.TabIndex = 0
 $script:form.Controls.Add($script:btnPrimary)
 
-$script:btnRestart = New-FlatButton (S 14) (S 294) (S 253) (S 46) '重启 DSH' `
-    $C.Surface $C.TextMain $C.AccentSoft $C.Line 12 { Restart-Harness }
+$script:btnRestart = New-FlatButton (S 14) (S 294) (S 166) (S 46) '重启 DSH' `
+    $C.Surface $C.TextMain $C.AccentSoft $C.Line 10.5 { Restart-Harness }
 $script:btnRestart.TabIndex = 2
 $script:form.Controls.Add($script:btnRestart)
 
-$script:btnExit = New-FlatButton (S 279) (S 294) (S 253) (S 46) '结束 DSH' `
-    $C.Surface $C.Danger $C.DangerSoft $C.Line 12 { Exit-WithStop }
-$script:btnExit.TabIndex = 3
-$script:form.Controls.Add($script:btnExit)
+$script:btnStopOnly = New-FlatButton (S 190) (S 294) (S 166) (S 46) '结束 DSH' `
+    $C.Surface $C.Danger $C.DangerSoft $C.Line 10.5 { Stop-DshOnly }
+$script:btnStopOnly.TabIndex = 3
+$script:form.Controls.Add($script:btnStopOnly)
 
-# 停止/启动中的占位提示：取代隐藏的「重启 DSH」，避免按钮区出现空洞
-$script:labHint = New-Object System.Windows.Forms.Label
-$script:labHint.Font      = New-Font 10.5
-$script:labHint.ForeColor = $C.TextMute
-$script:labHint.BackColor = $C.Paper
-$script:labHint.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-$script:labHint.Location  = New-Object System.Drawing.Point((S 14), (S 294))
-$script:labHint.Size      = New-Object System.Drawing.Size((S 253), (S 46))
-$script:labHint.Visible   = $false
-$script:form.Controls.Add($script:labHint)
+$script:btnExit = New-FlatButton (S 366) (S 294) (S 166) (S 46) '结束并关闭' `
+    $C.Surface $C.Danger $C.DangerSoft $C.Line 10.5 { Exit-WithStop }
+$script:btnExit.TabIndex = 4
+$script:form.Controls.Add($script:btnExit)
 
 $script:tipVersion = New-Object System.Windows.Forms.ToolTip
 $script:tipVersion.SetToolTip($script:labVersion, '当前版本 ' + $script:dshVersion + '（来自 service.cmd 锁定的 checkout）')
@@ -2231,6 +2245,8 @@ $script:tipTopUp = New-Object System.Windows.Forms.ToolTip
 $script:tipTopUp.SetToolTip($script:btnTopUp, '打开 DeepSeek 充值页')
 $script:tipExit = New-Object System.Windows.Forms.ToolTip
 $script:tipExit.SetToolTip($script:btnExit, '结束 DSH 服务并关闭面板')
+$script:tipStopOnly = New-Object System.Windows.Forms.ToolTip
+$script:tipStopOnly.SetToolTip($script:btnStopOnly, '只结束 DSH 服务并关闭 Web UI，面板保持打开')
 $script:tipRestart = New-Object System.Windows.Forms.ToolTip
 $script:tipRestart.SetToolTip($script:btnRestart, '重启 DSH 服务，会话记录与密钥不会丢失')
 
@@ -2380,13 +2396,14 @@ function Update-Ui {
                 $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentDeep
                 $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentDeep
             }
-            $script:btnRestart.Visible = $true
+            $script:btnRestart.Enabled = $true
             $script:btnRestart.Text    = '重启 DSH'
-            $script:btnExit.Visible    = $true
-            $script:btnExit.Text       = '结束 DSH'
+            $script:btnStopOnly.Enabled = $true
+            $script:btnStopOnly.Text    = '结束 DSH'
+            $script:btnExit.Enabled    = $true
+            $script:btnExit.Text       = '结束并关闭'
             $script:btnExit.ForeColor  = $C.Danger
             $script:btnExit.FlatAppearance.MouseOverBackColor = $C.DangerSoft
-            $script:labHint.Visible    = $false
         }
         'start' {
             # 故意保持 Enabled，否则 WinForms 会把文字强制画成灰色、对比度很差；
@@ -2400,13 +2417,13 @@ function Update-Ui {
             $script:btnPrimary.ForeColor = $C.White
             $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.Gray
             $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.Gray
-            $script:btnRestart.Visible  = $false
-            $script:btnExit.Visible     = $true
+            $script:btnRestart.Enabled  = $false
+            $script:btnStopOnly.Enabled = $true
+            $script:btnStopOnly.Text    = '结束 DSH'
+            $script:btnExit.Enabled     = $true
             $script:btnExit.Text        = '关闭面板'
             $script:btnExit.ForeColor   = $C.TextSub
             $script:btnExit.FlatAppearance.MouseOverBackColor = $C.AccentSoft
-            $script:labHint.Text        = '首次启动通常 10–20 秒'
-            $script:labHint.Visible     = $true
         }
         default {
             $script:btnPrimary.Text     = '启动服务'
@@ -2415,14 +2432,13 @@ function Update-Ui {
             $script:btnPrimary.ForeColor = $C.White
             $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentDeep
             $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentDeep
-            $script:btnRestart.Visible  = $false
-            $script:btnExit.Visible     = $true
+            $script:btnRestart.Enabled  = $false
+            $script:btnStopOnly.Enabled = $false
+            $script:btnStopOnly.Text    = '结束 DSH'
+            $script:btnExit.Enabled     = $true
             $script:btnExit.Text        = '关闭面板'
             $script:btnExit.ForeColor   = $C.TextSub
             $script:btnExit.FlatAppearance.MouseOverBackColor = $C.AccentSoft
-            $script:labHint.Text        = $(if ($script:startupFailed) { '可再次点击上方按钮重试' }
-                                           else { '服务已停止' })
-            $script:labHint.Visible     = $true
         }
     }
 

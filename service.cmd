@@ -61,7 +61,7 @@ if errorlevel 1 (
     echo [service] node/npx not found in PATH >> "%LOGFILE%"
     goto :eof
 )
-npx --yes @deepseek-ai/dsh@0.3.0-rc.1 web --no-open > "%LOGFILE%" 2>&1
+npx --yes @deepseek-ai/dsh@0.3.0-rc.3 web --no-open > "%LOGFILE%" 2>&1
 goto :eof
 
 :run_local

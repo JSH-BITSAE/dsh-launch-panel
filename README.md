@@ -2,13 +2,13 @@
 
 > 非官方项目，由社区成员独立开发和维护，与 DeepSeek 官方无关。
 
-Windows 上的 DeepSeek Harness 启动面板：一个 546×356 的 WinForms 单页窗口，负责启动、接管、重启与结束 DSH Web 服务。系统资源、DSH 版本与更新检查、Web UI 浏览器、账户余额分四块排在一屏里；服务本身无窗口在后台运行，关闭面板不影响服务。当前版本 `1.1.0`（见 `VERSION`）。
+Windows 上的 DeepSeek Harness 启动面板：一个 546×356 的 WinForms 单页窗口，负责启动、接管、重启与结束 DSH Web 服务。系统资源、DSH 版本与更新检查、Web UI 浏览器、账户余额分四块排在一屏里；服务本身无窗口在后台运行，关闭面板不影响服务。当前版本 `1.2.0`（见 `VERSION`）。
 
 ![启动面板](docs/panel.png)
 
 ## 功能
 
-- **启动 / 接管 / 重启 / 结束**：未运行时主按钮为「启动 DSH」；已在运行时自动接管显示，「重启 DSH」与「结束 DSH」都按进程树整树处理；结束前有二次确认，停止态下按钮变为「关闭面板」。
+- **启动 / 接管 / 重启 / 结束**：未运行时主按钮为「启动 DSH」；已在运行时自动接管显示。次操作是三个键：「重启 DSH」重启服务；「结束 DSH」只停服务并关闭 Web UI，面板保持打开；「结束并关闭」停服务并关闭面板；停止态下变为「关闭面板」。都按进程树整树处理，结束前有二次确认。
 - **Web UI 自动打开**：服务就绪后，面板用 Edge 或 Chrome 的**应用模式**（独立窗口、独立配置目录）打开带访问令牌的页面；「浏览器」块可切换，选择写入 `data\panel-settings.json`，面板重启后沿用。
 - **状态与启动阶段**：刊头显示运行中 / 启动中 / 启动失败、PID 与已运行时长；服务进程已监听但 Web UI 还没真正打开时显示「启动中」，不会提前报「运行中」。
 - **系统资源**：CPU / 内存 / 磁盘各显示「DSH 占用量 vs 总量」，颜色分级（绿 / 琥珀 / 红）；DSH 目录大小在后台扫描，不阻塞界面。
@@ -30,7 +30,7 @@ Windows 上的 DeepSeek Harness 启动面板：一个 546×356 的 WinForms 单�
 
 - Windows 10 / 11，PowerShell 5.1（系统自带）
 - Node.js 20+（`node.exe` 需在 PATH，或装在 `C:\Program Files\nodejs`；也可用环境变量 `DSH_NODE` 指定）
-- 已安装 DeepSeek Harness（默认走 `<root>\npm-cache\_npx` 里的 npx 缓存，缓存不存在时回退 `npx --yes @deepseek-ai/dsh@0.2.2-rc.5`）
+- 已安装 DeepSeek Harness 0.3.0 线（默认走 `<root>\npm-cache\_npx` 里的 npx 缓存，缓存不存在时回退 `npx --yes @deepseek-ai/dsh@0.3.0-rc.3`）
 
 ## 安装
 
@@ -55,7 +55,7 @@ Windows 上的 DeepSeek Harness 启动面板：一个 546×356 的 WinForms 单�
 | 位置 | 项 | 说明 |
 | --- | --- | --- |
 | `service.cmd` | `PINNED` | 可选：锁定 `npm-cache\_npx` 下某个 checkout 目录名；留空 = 自动选最新的可用 checkout |
-| `service.cmd` | `@deepseek-ai/dsh@0.3.0-rc.1` | 缓存缺失时的回退版本，升级后记得同步 |
+| `service.cmd` | `@deepseek-ai/dsh@0.3.0-rc.3` | 缓存缺失时的回退版本，升级后记得同步 |
 | 环境变量 | `DSH_PANEL_ROOT` | 覆盖面板根目录（面板与 service 不在同一目录时用） |
 | 环境变量 | `DSH_NODE` | 指定 node.exe 路径 |
 | 环境变量 | `DSH_HOME` | 覆盖 `DSH_HOME`（默认 `<root>\data`） |
