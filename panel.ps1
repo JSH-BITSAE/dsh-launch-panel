@@ -2,25 +2,31 @@
 ================================================================================
  DeepSeek Harness 图形控制面板
 ================================================================================
- 一个独立的 WinForms 图形窗口。设计取向是「信号台」：深墨色刊头把运行状态
- 作为唯一的大字号主角，下面是一块克制的浅色操作台——发丝分隔线、方角操作
- 条、单一强调色（DSH 蓝 #4D6BFE），不再使用一排同质圆角卡片。Harness 服务
- 以【完全无窗口】的后台进程运行，全程不出现任何终端黑框。
+ 一个独立的 WinForms 图形窗口。设计取向是「白底蓝黑」：系统标题栏保留
+ 深墨色，承载产品名并兼任可按住拖动的窗口把手；正文是白纸操作台，藏青墨色
+ 文字配单一强调色（DSH 蓝 #4D6BFE）、发丝分隔线与方角按钮。健康状态用语义色
+ 点缀，不再使用一排同质圆角卡片。Harness 服务以【完全无窗口】的后台进程运行，
+ 全程不出现任何终端黑框。
 
  分辨率与 DPI
    本进程显式声明 DPI 感知（SetProcessDPIAware），因此不再被 Windows 位图
    拉伸，中文笔画不再发虚。所有尺寸在 96 DPI 逻辑单位下设计，运行时按实际
    缩放因子换算，因此改缩放比例不会错位。
 
- 窗口结构（单页，546×356 设计单位；字号不随宽度缩小）
-   深墨刊头：产品名 + 运行状态（含 PID / 运行时长）
-   四块信息带：系统资源（CPU/内存/磁盘纵向）｜DSH 版本 + 检查更新｜浏览器｜账户余额（刷新/充值）
-   主操作条：打开 Web UI（停止态变为启动服务）
-   次操作：重启 DSH / 结束 DSH / 结束并关闭（停止态为关闭面板）
+ 窗口结构（单页，546×434 设计单位；字号不随宽度缩小）
+   深色系统标题栏：DeepSeek Harness（按住可拖动）
+   白色刊头：左侧为 DSH 运行状态（状态灯 + 大字 + PID / 运行时长）；
+             右侧两行为 API服务状态+状态词 与 DSH版本：版本号
+             （点击状态词立即刷新 API 状态，每 90 秒自动刷新且不显示加载中；
+              点击版本号检查更新，只检查不升级）
+   三块信息带：系统资源（CPU/内存/磁盘纵向）｜浏览器｜账户余额（刷新/充值）
+   三行按钮：第一行 打开 Web UI / 重启面板（只重启面板，不动 DSH）
+             第二行 重启 DSH
+             第三行 结束 DSH（3）/ 结束 DSH 并关闭面板（7）
    右上角自绘最小化按钮（无系统 X，ControlBox=false）。
 
  Web UI 浏览器
-   默认 Edge，可在四块信息带的“浏览器”块切到 Chrome；选择存入
+   默认 Edge，可在信息带的“浏览器”块切到 Chrome；选择存入
    data\panel-settings.json，面板重启后沿用，只有手动点击浏览器选项才会改变。
 
  关闭行为
@@ -178,11 +184,10 @@ $script:LogFile    = Join-Path $script:LogDir 'panel.log'
 $script:SvcLogFile = Join-Path $script:LogDir 'panel-service.log'
 $script:CredFile   = Join-Path $script:DshHome '.credentials.yaml'
 $script:IcoFile    = Join-Path $script:Root 'harness.ico'
-$script:Package    = '@deepseek-ai/dsh@0.1.5-rc.2'
 $script:TopUpUrl   = 'https://platform.deepseek.com/top_up'
 # Web UI 用 Edge 应用模式打开时使用的**专用** Edge 配置目录。
 # 必须是专用目录（不能与用户日常 Edge 共用），否则 Edge 单例机制会把 --app
-# 并进已运行的实例、开不出独立窗口（实测，见 P26）。放在 D 盘（用户要求）。
+# 并进已运行的实例、开不出独立窗口（实测，见 P26）。放在面板根目录下。
 $script:AppProfileDir = Join-Path $script:Root 'edge-app-profile'
 
 # Web UI 浏览器二选一：edge / chrome。选择保存在 data\panel-settings.json，
@@ -200,38 +205,34 @@ $script:WebUiTitlePattern = 'DeepSeek\s+Harness\s*$'
 
 # 余额自动刷新间隔（秒）
 $script:BalanceInterval = 90
+# API 服务状态自动刷新间隔（秒）
+$script:DsStatusInterval = 90
 
-# 配色（「信号台」：深墨刊头 + 冷白操作台 + 单一 DSH 蓝强调）
+# 配色（白底蓝黑：白纸操作台 + 藏青墨色文字 + 单一 DSH 蓝强调；状态色只表达健康度）
 $C = @{
-    Paper       = [System.Drawing.Color]::FromArgb(244,245,247)   # 操作台底色
-    Surface     = [System.Drawing.Color]::FromArgb(251,252,253)   # 次级按钮底色
-    Ink         = [System.Drawing.Color]::FromArgb(20,22,27)      # 刊头
-    InkSoft     = [System.Drawing.Color]::FromArgb(30,34,41)      # 刊头悬停
-    Line        = [System.Drawing.Color]::FromArgb(221,225,230)   # 发丝线
-    SegLine     = [System.Drawing.Color]::FromArgb(184,191,201)   # 分段控件外框（略深于发丝线）
-    TextMain    = [System.Drawing.Color]::FromArgb(22,24,28)
-    TextSub     = [System.Drawing.Color]::FromArgb(92,100,112)
-    TextMute    = [System.Drawing.Color]::FromArgb(104,112,124)
-    HeaderSub   = [System.Drawing.Color]::FromArgb(142,150,168)
+    Paper       = [System.Drawing.Color]::FromArgb(255,255,255)   # 白纸主底
+    Surface     = [System.Drawing.Color]::FromArgb(244,247,252)   # 次级按钮底色（冷雾白）
+    Ink         = [System.Drawing.Color]::FromArgb(15,27,45)      # 藏青墨色：主文字与终局按钮
+    InkSoft     = [System.Drawing.Color]::FromArgb(30,45,68)      # 墨色按钮悬停
+    Line        = [System.Drawing.Color]::FromArgb(223,229,238)   # 发丝线
+    TextMain    = [System.Drawing.Color]::FromArgb(15,27,45)
+    TextSub     = [System.Drawing.Color]::FromArgb(85,101,124)
+    TextMute    = [System.Drawing.Color]::FromArgb(107,122,144)
     White       = [System.Drawing.Color]::White
     Accent      = [System.Drawing.Color]::FromArgb(77,107,254)    # DSH 品牌蓝
-    AccentDeep  = [System.Drawing.Color]::FromArgb(64,90,232)
+    AccentDeep  = [System.Drawing.Color]::FromArgb(56,82,224)
     AccentSoft  = [System.Drawing.Color]::FromArgb(238,241,255)
-    Green       = [System.Drawing.Color]::FromArgb(46,196,122)
+    Green       = [System.Drawing.Color]::FromArgb(20,138,74)
     UsageGreen  = [System.Drawing.Color]::FromArgb(20,138,74)
     Amber       = [System.Drawing.Color]::FromArgb(166,106,18)
-    Gray        = [System.Drawing.Color]::FromArgb(120,128,142)
+    Gray        = [System.Drawing.Color]::FromArgb(120,132,150)
     Danger      = [System.Drawing.Color]::FromArgb(178,56,47)
+    DangerDeep  = [System.Drawing.Color]::FromArgb(154,44,37)     # 红底按钮悬停
     DangerSoft  = [System.Drawing.Color]::FromArgb(253,244,243)
+    HoverMist   = [System.Drawing.Color]::FromArgb(234,240,250)   # 刊头浅色悬停
 }
 
 $script:FontName    = 'Microsoft YaHei UI'
-$script:DisplayFont = 'Segoe UI'         # 拉丁产品名默认回退
-try {
-    if ((New-Object System.Drawing.Text.InstalledFontCollection).Families.Name -contains 'Bahnschrift') {
-        $script:DisplayFont = 'Bahnschrift'
-    }
-} catch { }
 
 # ---------------------------------------------------------------- 运行状态 --
 # svcProc   : 本面板启动的服务进程对象（外部接管时为 $null）
@@ -255,6 +256,7 @@ $script:startupStartedAt = $null
 $script:startupElapsed   = 0
 $script:startupStage     = ''
 $script:startupFailed    = $false
+$script:startupPending   = $false
 $script:lastDotState     = ''
 $script:dshVersion       = '未知'
 $script:verState         = 'idle'
@@ -262,6 +264,12 @@ $script:verLatest        = $null
 $script:verPs            = $null
 $script:verRs            = $null
 $script:verAsync         = $null
+$script:dsStatusState    = 'pending'
+$script:dsStatusDetail   = '正在获取 DeepSeek 官方状态…'
+$script:dsStatusTipText  = ''
+$script:dsPs             = $null
+$script:dsRs             = $null
+$script:dsAsync          = $null
 $script:perfLastSample   = $null
 $script:perfSysPrev      = $null
 $script:perfProcPrev     = @{}
@@ -384,7 +392,7 @@ function Get-StartupStage {
     return '正在启动服务进程…'
 }
 
-# 只在启动过程中调用（Start-HarnessService 的 1 秒轮询里），不要放进 3 秒定时器。
+# 只在启动过程中调用（serviceStartTimer → Update-HarnessStartup 里），不要放进 3 秒定时器。
 function Update-StartupStatus {
     if (-not $script:startupStartedAt) { return }
     $script:startupElapsed = [int]((Get-Date) - $script:startupStartedAt).TotalSeconds
@@ -664,7 +672,8 @@ function Start-HarnessService {
         进程树的根，从一开始就没有控制台，任何黑框都不会出现；同时我们
         持有这个根 PID，结束时 taskkill /T 能干净地清掉整棵树。
     #>
-    if ((Get-ServicePid) -ne 0) { return $true }
+    # 端口已在监听（极少见的竞态/重复调用）：本次不再拉起，交给 Update-Ui 接管显示。
+    if (Test-HarnessListening) { return $false }
 
     # 从这里到 Web UI 窗口真正出现之间，右上角不能显示“运行中”
     $script:webUiPhase        = 'waiting'
@@ -721,46 +730,95 @@ function Start-HarnessService {
     $script:managed  = $true
     $script:webUrl   = $null
 
-    # 等待端口出现，最多 90 秒；期间轮询日志解析访问令牌，并每秒刷新启动阶段。
-    # 这里不要直接调 Get-ServicePid：它走 WMI，单次 350~930 ms，会把 UI 按住。
-    # Update-Ui 内部先用约 11 ms 的端口探测，只有真的在监听时才查 PID。
-    for ($i = 0; $i -lt 90; $i++) {
-        Start-Sleep -Seconds 1
-        [System.Windows.Forms.Application]::DoEvents()
-        if (-not $script:webUrl) { $script:webUrl = Get-UrlFromLog }
-        Update-StartupStatus
-        Update-Ui
-        if ($script:svcPid -ne 0 -and $script:webUrl) { break }
-        if ($proc.HasExited -and (Get-ServicePid) -eq 0) {
-            # 根进程已退出且端口未起来，说明启动失败
-            Write-Log '服务启动后立即退出，详见日志'
-            break
-        }
+    # 非阻塞启动：进程拉起后立即返回，后续等待交给 serviceStartTimer（250ms）推进。
+    # 这里绝不再用 Start-Sleep/DoEvents 的同步轮询——那会让 UI 线程每秒停顿一次。
+    $script:startupPending = $true
+    $script:serviceStartTimer.Start()
+    return $true
+}
+
+# 启动轮询：每 250ms 由定时器在 UI 线程调用。只做轻量操作（约 11ms 的端口探测、
+# 读日志尾、Update-Ui），不调阻塞性的 Get-NetTCPConnection，也不 Sleep。
+function Update-HarnessStartup {
+    if (-not $script:startupPending) {
+        try { $script:serviceStartTimer.Stop() } catch { }
+        return
+    }
+    if (-not $script:webUrl) { $script:webUrl = Get-UrlFromLog }
+    Update-StartupStatus
+    Update-Ui
+
+    # 端口已监听且已从服务日志拿到本次访问令牌 → 启动成功
+    if ($script:svcPid -ne 0 -and $script:webUrl) {
+        Complete-HarnessStartup -Success
+        return
     }
 
-    $script:svcPid = Get-ServicePid
-    if ($script:svcPid -ne 0) {
+    $exited = $false
+    try { if ($script:svcProc) { $exited = $script:svcProc.HasExited } } catch { $exited = $true }
+    if ($exited -and -not (Test-HarnessListening)) {
+        # 根进程已退出且端口没起来：启动失败
+        Write-Log '服务启动后立即退出，详见日志'
+        Complete-HarnessStartup -Failed
+        return
+    }
+
+    $elapsed = 0
+    if ($script:startupStartedAt) { $elapsed = ((Get-Date) - $script:startupStartedAt).TotalSeconds }
+    if ($elapsed -ge 90) {
+        if (Test-HarnessListening) {
+            # 端口已起、只差令牌：仍按服务已启动收尾，令牌由 Open-WebUiWhenReady 最后再等一次
+            if ($script:svcPid -eq 0) { $script:svcPid = Get-ServicePid }
+            Write-Log '服务启动超时：端口已就绪但未解析到访问令牌'
+            Complete-HarnessStartup -Success
+        } else {
+            Write-Log '服务启动失败或超时'
+            Complete-HarnessStartup -Failed
+        }
+    }
+}
+
+function Complete-HarnessStartup {
+    param([switch]$Success, [switch]$Failed)
+    $script:startupPending = $false
+    try { $script:serviceStartTimer.Stop() } catch { }
+    $script:startupFailed = -not $Success
+    if ($Success) {
+        $rootPid = ''
+        try { if ($script:svcProc) { $rootPid = $script:svcProc.Id } } catch { }
         # 启动计时保留到 Web UI 真正出现；按钮上的“启动中…Ns”要一直数到那时
         $script:startupStage     = ''
         # 服务已就绪，接下来是打开 Web UI 窗口；窗口出现前保持“启动中”
         $script:webUiPhase        = 'opening'
         $script:webUiPhaseStarted = Get-Date
         $script:webUiLaunchDone   = $false
-        Write-Log ('服务已启动 PID=' + $script:svcPid + ' 根PID=' + $proc.Id)
-        # 记录「不自动打开 Web UI」这一行为（用户 2026-09-24 要求写入日志）。
-        # service.cmd 传了 --no-open，dsh 不会再自行拉起浏览器标签页；
-        # 页面只能由面板的「打开 Web UI」按钮打开。这不是故障，是刻意行为。
-        Write-Log '提示：服务以 --no-open 启动，不会自动打开 Web UI 页面；如需打开请点面板的「打开 Web UI」按钮'
-        return $true
+        $script:uiState           = 'run'
+        Write-Log ('服务已启动 PID=' + $script:svcPid + ' 根PID=' + $rootPid)
+        # service.cmd 传了 --no-open，dsh 不会自行拉起浏览器页面；由面板负责打开。
+        Write-Log '提示：服务以 --no-open 启动，不会自动打开 Web UI 页面；面板即将自动打开，也可点「打开 Web UI」'
+        Update-Ui
+        # 服务刚启动，旧应用窗口里的 token 已失效。若浏览器恢复了旧窗口，
+        # Test-WebUiPageOpen 会误判“已打开”并跳过自动打开；先关掉它，再用新地址重开。
+        if (Test-WebUiPageOpen) {
+            Write-Log '启动前发现旧 Web UI 应用窗口，先关闭以便用新令牌重开'
+            $null = Close-WebUiBrowser
+        }
+        $null = Open-WebUiWhenReady -ForceNew
+        Start-DiskUsageScan
+        Update-Ui
+    } else {
+        $script:startupStartedAt = $null
+        $script:webUiPhase       = 'idle'
+        $script:uiState          = 'stop'
+        Start-DiskUsageScan
+        Update-Ui
     }
-    $script:startupFailed    = $true
-    $script:startupStartedAt = $null
-    $script:webUiPhase       = 'idle'
-    Write-Log '服务启动失败或超时'
-    return $false
 }
 
 function Stop-HarnessService {
+    # 取消可能仍在进行的异步启动轮询
+    $script:startupPending = $false
+    try { $script:serviceStartTimer.Stop() } catch { }
     $portPid = Get-ServicePid
     $rootPid = 0
     try { if ($script:svcProc) { $rootPid = [int]$script:svcProc.Id } } catch { }
@@ -1078,13 +1136,11 @@ function Open-WebUiWhenReady {
 }
 
 function Invoke-StartHarness {
-    # 「启动服务」（停止态）与「重启 Harness」（运行态）共用的启动逻辑。
+    # 「启动服务」（停止态）与「重启 DSH」（运行态）共用的启动逻辑。
     #
-    # 自动打开 Web UI 由**面板**负责（用户 2026-09-24 要求恢复自动打开）。
-    #   为什么不用 dsh 的自动打开：service.cmd 传了 --no-open；实测即使不传，
-    #   dsh 只打印「opening the default browser」却**不会真的打开窗口**（见
-    #   Open-WebUiWhenReady 注释里的实测记录）。所以由面板显式打开并验证。
-    #   面板的 Open-WebUiWhenReady 会先检测是否已有页面，避免重复标签页。
+    # 异步：Start-HarnessService 只负责拉起进程并返回；端口/令牌等待、打开 Web UI、
+    # 失败收尾全部由 serviceStartTimer → Update-HarnessStartup 推进，UI 线程不 Sleep。
+    # 自动打开 Web UI 由面板负责（service.cmd 传 --no-open）。
     $script:uiState = 'start'
     $script:startupFailed  = $false
     $script:startupElapsed = 0
@@ -1099,32 +1155,19 @@ function Invoke-StartHarness {
     $script:webUiLaunchDone   = $false
     Update-Ui
     [System.Windows.Forms.Application]::DoEvents()
-    if (Start-HarnessService) {
-        $script:uiState = 'run'
-        $script:webUiPhase        = 'opening'
-        $script:webUiPhaseStarted = Get-Date
-        $script:webUiLaunchDone   = $false
-        Update-Ui
-        [System.Windows.Forms.Application]::DoEvents()
-        # 服务刚启动，旧应用窗口里的 token 已失效。若开机后浏览器恢复了旧窗口，
-        # Test-WebUiPageOpen 会误判“已打开”并跳过自动打开；先关掉它，再用新地址重开。
-        if (Test-WebUiPageOpen) {
-            Write-Log '启动前发现旧 Web UI 应用窗口，先关闭以便用新令牌重开'
-            $null = Close-WebUiBrowser
-        }
-        $null = Open-WebUiWhenReady -ForceNew   # 服务刚启动，忽略旧窗口，直接开新页面
-    } else {
+    if (-not (Start-HarnessService)) {
+        # 进程都没能拉起（缺 Node / 缺 service.cmd / Start 异常）：同步收尾为停止态
         $script:uiState = 'stop'
         $script:webUiPhase = 'idle'
         $script:webUiPhaseStarted = $null
+        Start-DiskUsageScan
+        Update-Ui
     }
-    Start-DiskUsageScan
-    Update-Ui
 }
 
 function Restart-Harness {
-    <# 服务运行中时点「重启 Harness」：先停（并关闭 Web UI 页面），再起。
-       重启后 dsh 会自行重新打开 Web UI 页面（见 Invoke-StartHarness 注释）。#>
+    <# 服务运行中时点「重启 DSH」：先停（并关闭 Web UI 页面），再异步起。
+       启动完成后由 Complete-HarnessStartup 用新令牌重新打开 Web UI。#>
     $script:labStatus.Text = '正在重启'
     $script:labDetail.Text = ''
     $script:labDetail.Visible = $false
@@ -1360,57 +1403,13 @@ function Open-WebUi {
     $r = [System.Windows.Forms.MessageBox]::Show(
         "服务正在运行，但它不是由本面板启动的，因此读不到本次的访问令牌。`n`n" +
         "是否停止当前服务，改由面板重新启动？重启后就能直接打开 Web UI。`n" +
-        "（会话记录与密钥都保存在 D 盘，重启不会丢失）",
+        "（会话记录与密钥都保存在 DSH_HOME，重启不会丢失）",
         $script:WinTitle, 'YesNo', 'Question', 'Button2')
     if ($r -ne 'Yes') { return }
 
     Stop-HarnessService
-    # 接管重启也走同一套实时启动状态
-    $script:uiState = 'start'
-    $script:startupFailed  = $false
-    $script:startupElapsed = 0
-    $script:startupStage   = '正在启动服务进程…'
-    $script:webUrl = $null
-    $script:labStatus.Text = '正在启动'
-    $script:labDetail.Text = '正在准备启动…'
-    Update-Ui
-    if (-not (Start-HarnessService)) {
-        $script:uiState = 'stop'
-        Update-Ui
-        return
-    }
-    $script:uiState = 'run'
-    Update-Ui
-    for ($i = 0; $i -lt 90; $i++) {
-        Start-Sleep -Seconds 1
-        [System.Windows.Forms.Application]::DoEvents()
-        if (-not $script:webUrl) { $script:webUrl = Get-UrlFromLog }
-        if ($script:webUrl) { break }
-    }
-    if ($script:webUrl) {
-        # 服务刚被面板重启，旧应用窗口的 token 已失效；先关掉再开新窗口
-        if (Test-WebUiPageOpen) { $null = Close-WebUiBrowser }
-        # 与自动打开走同一途径（所选浏览器的应用模式），否则这里开的窗口无法被自动关闭
-        $script:startupStartedAt = Get-Date
-        $script:startupElapsed   = 0
-        $script:webUiPhase        = 'opening'
-        $script:webUiPhaseStarted = Get-Date
-        $script:webUiLaunchDone   = $false
-        try {
-            if (-not (Start-WebUiBrowser -Url $script:webUrl)) {
-                $script:webUiPhase        = 'ready'
-                $script:webUiPhaseStarted = $null
-            }
-        } catch {
-            $script:webUiPhase        = 'ready'
-            $script:webUiPhaseStarted = $null
-        }
-    } else {
-        $script:webUiPhase        = 'ready'
-        $script:webUiPhaseStarted = $null
-        [System.Windows.Forms.MessageBox]::Show("服务已启动，但等待访问令牌超时。`n可稍后再点一次「打开 Web UI」。",
-            $script:WinTitle, 'OK', 'Warning') | Out-Null
-    }
+    # 接管重启复用统一的异步启动流程：拉起 → 后台轮询端口/令牌 → 用新令牌重开 Web UI
+    Invoke-StartHarness
 }
 
 function Open-TopUpPage {
@@ -1548,6 +1547,38 @@ function Exit-WithStop {
     try { $script:form.Close() } catch { }
 }
 
+# 只重启面板自身：不停止 DSH、不碰 Web UI。先起一个隐藏助手进程，由它等本进程
+# 完全退出（单实例互斥体释放）后再经 panel-launcher.vbs 拉起新面板。
+function Restart-Panel {
+    if ($script:exiting) { return }
+    $launcher = Join-Path $script:Root 'panel-launcher.vbs'
+    if (-not (Test-Path -LiteralPath $launcher)) {
+        Write-Log '重启面板失败：找不到 panel-launcher.vbs'
+        [System.Windows.Forms.MessageBox]::Show("无法重启面板：`n未找到启动器 $launcher",
+            $script:WinTitle, 'OK', 'Warning') | Out-Null
+        return
+    }
+    try {
+        $scriptText = @"
+`$ErrorActionPreference = 'SilentlyContinue'
+Wait-Process -Id $PID -Timeout 30
+Start-Sleep -Milliseconds 350
+Start-Process -FilePath 'wscript.exe' -ArgumentList '"$launcher"' -WindowStyle Hidden
+"@
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($scriptText))
+        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden `
+            -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) | Out-Null
+        Write-Log '用户请求重启面板（不重启 DSH）'
+    } catch {
+        Write-Log ('重启面板失败: ' + $_.Exception.Message)
+        [System.Windows.Forms.MessageBox]::Show("无法重启面板：`n$($_.Exception.Message)",
+            $script:WinTitle, 'OK', 'Warning') | Out-Null
+        return
+    }
+    $script:exiting = $true                        # FormClosing 直接放行，不走进停止服务流程
+    try { $script:form.Close() } catch { }
+}
+
 # ============================================================== 余额查询 ==
 
 function Set-BalanceError {
@@ -1592,6 +1623,7 @@ try {
     'ERR::' + $_.Exception.Message
 }
 '@
+
     # 凭据文件路径随面板根目录走（运行空间里没有外层的变量，只能注入字面量）。
     $code = $code.Replace('__CREDFILE__', $script:CredFile.Replace("'", "''"))
 
@@ -1715,6 +1747,130 @@ function Receive-VersionResult {
     Write-Log ('版本检查: 当前=' + $script:dshVersion + ' 最新=' + $latest)
 }
 
+# ---------------------------------------------------- DeepSeek 官方状态 --
+# 只用公开的 Flashduty 状态页 JSON 摘要，不调用任何模型。
+# status.deepseek.com 的底层是 Flashduty；本机直连自定义域名的 HTTPS 会被重置，
+# 所以优先用同一个 page_id 的平台域名，失败时再回退自定义域名。
+function Start-DsStatusQuery {
+    if ($script:dsAsync) { return }
+    # 刷新期间不改 dsStatusState / dsStatusDetail：界面保留上一次的状态词，
+    # 不出现「获取中…」之类的加载提示；结果到达后由 Update-Ui 原地替换。
+    $code = @'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$urls = @(
+    'https://cn.statuspage.flashduty.com/api/status-page/6410630422455/summary/active',
+    'https://status.deepseek.com/api/status-page/6410630422455/summary/active'
+)
+$out = ''
+$last = ''
+foreach ($u in $urls) {
+    try {
+        $r = Invoke-RestMethod -Uri $u -TimeoutSec 15 -Headers @{
+            Accept = 'application/json'
+            'User-Agent' = 'DSH-Launch-Panel'
+        }
+        $out = $r | ConvertTo-Json -Depth 12 -Compress
+        break
+    } catch {
+        $last = $_.Exception.Message
+    }
+}
+if ($out) { $out } else { 'ERR::' + $last }
+'@
+    try {
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.ApartmentState = 'MTA'
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript($code)
+        $script:dsRs    = $rs
+        $script:dsPs    = $ps
+        $script:dsAsync = $ps.BeginInvoke()
+    } catch {
+        $script:dsStatusState  = 'error'
+        $script:dsStatusDetail = 'DeepSeek 状态获取失败：' + $_.Exception.Message + "`n将在 90 秒后自动重试，也可点击状态词立即重试。"
+        $script:dsAsync        = $null
+        Write-Log ('DeepSeek 状态查询启动失败: ' + $_.Exception.Message)
+    }
+    Update-Ui
+}
+
+function Receive-DsStatusResult {
+    if (-not $script:dsAsync) { return }
+    if (-not $script:dsAsync.IsCompleted) { return }
+
+    $out = $null
+    try { $out = $script:dsPs.EndInvoke($script:dsAsync) } catch { $out = 'ERR::' + $_.Exception.Message }
+    try { $script:dsPs.Dispose() } catch { }
+    try { $script:dsRs.Close(); $script:dsRs.Dispose() } catch { }
+    $script:dsPs    = $null
+    $script:dsRs    = $null
+    $script:dsAsync = $null
+
+    $out = [string]($out | Select-Object -First 1)
+    if (-not $out -or $out -like 'ERR::*') {
+        $msg = $(if ($out) { $out.Substring(5) } else { '无响应' })
+        $script:dsStatusState  = 'error'
+        $script:dsStatusDetail = 'DeepSeek 状态获取失败：' + $msg + "`n将在 90 秒后自动重试，也可点击状态词立即重试。"
+        Write-Log ('DeepSeek 状态获取失败: ' + $msg)
+        return
+    }
+
+    try {
+        $j = $out | ConvertFrom-Json
+        $data = $j.data
+        $changes = @($data.active_changes)
+    } catch {
+        $script:dsStatusState  = 'error'
+        $script:dsStatusDetail = 'DeepSeek 状态数据解析失败。' + "`n将在 90 秒后自动重试，也可点击状态词立即重试。"
+        Write-Log ('DeepSeek 状态数据解析失败: ' + $_.Exception.Message)
+        return
+    }
+
+    $level = 'ok'
+    $titles = @()
+    foreach ($ch in $changes) {
+        $isMaint = ([string]$ch.type -eq 'maintenance' -or [string]$ch.status -match 'maintenance|scheduled')
+        if ($ch.title) { $titles += [string]$ch.title }
+        $rank = $(if ($isMaint) { 'maintenance' } else { 'degraded' })
+        $comps = @($ch.affected_components)
+        foreach ($c in $comps) {
+            switch ([string]$c.status) {
+                'full_outage'      { $rank = 'outage' }
+                'partial_outage'   { $rank = 'outage' }
+                'degraded'         { if ($rank -ne 'outage') { $rank = 'degraded' } }
+                'under_maintenance' { if ($rank -eq 'ok') { $rank = 'maintenance' } }
+            }
+        }
+        if ($comps.Count -eq 0) {
+            if ([string]$ch.type -eq 'maintenance') { $rank = 'maintenance' }
+            elseif (([string]$ch.title + ' ' + [string]$ch.status) -match '中断|unavailable|outage|full') { $rank = 'outage' }
+            else { $rank = 'degraded' }
+        }
+        if ($rank -eq 'outage') { $level = 'outage' }
+        elseif ($rank -eq 'degraded' -and $level -ne 'outage') { $level = 'degraded' }
+        elseif ($rank -eq 'maintenance' -and $level -eq 'ok') { $level = 'maintenance' }
+    }
+    if ($changes.Count -gt 0 -and $level -eq 'ok') { $level = 'degraded' }
+
+    $script:dsStatusState = $level
+    if ($level -eq 'outage') { $label = '异常' }
+    elseif ($level -eq 'degraded') { $label = '性能下降' }
+    elseif ($level -eq 'maintenance') { $label = '维护中' }
+    else { $label = '正常' }
+
+    if ($titles.Count -gt 0) {
+        $detail = '进行中的事件：' + (($titles | Select-Object -First 2) -join '；')
+        if ($titles.Count -gt 2) { $detail += (' 等 ' + $titles.Count + ' 项') }
+    } else {
+        $detail = '当前没有进行中的事件'
+    }
+    $detail += "`n更新于 " + (Get-Date).ToString('HH:mm:ss') + " · 数据来自 status.deepseek.com 公开 JSON，未调用模型。"
+    $script:dsStatusDetail = $detail
+    Write-Log ('DeepSeek 官方状态: ' + $label + $(if ($titles.Count -gt 0) { ' / ' + ($titles -join '；') } else { '' }))
+}
+
 # ============================================================== 界面构建 ==
 #
 # 设计语言（2026-12 重做）：
@@ -1827,7 +1983,8 @@ function Enable-DoubleBuffer {
     } catch { }
 }
 
-# 让系统标题栏与深墨刊头连成一片（Windows 11 的 DWM 属性；旧系统调用失败时静默保留原样）。
+# 系统标题栏保持深墨色：产品名只在这里出现，整条标题栏就是可按住拖动的窗口把手。
+# Windows 11 的 DWM 属性；旧系统调用失败时静默保留原样。
 # 颜色参数是 COLORREF（0x00BBGGRR），不是 .NET 的 ARGB。
 function Set-DarkCaption {
     try {
@@ -1845,7 +2002,7 @@ function Set-DarkCaption {
 $script:form = New-Object System.Windows.Forms.Form
 $script:form.AutoScaleMode   = [System.Windows.Forms.AutoScaleMode]::None   # 所有尺寸已由 S() 按 DPI 换算，禁止二次缩放
 $script:form.Text            = $script:WinTitle
-$script:form.ClientSize      = New-Object System.Drawing.Size((S 546), (S 356))
+$script:form.ClientSize      = New-Object System.Drawing.Size((S 546), (S 434))
 $script:form.FormBorderStyle = 'FixedSingle'      # 固定尺寸，不可拉伸
 $script:form.MaximizeBox     = $false
 # MinimizeBox 必须为 $true —— 否则任务栏图标"再点一次"无法最小化窗口。
@@ -1868,15 +2025,18 @@ $script:form.Add_Shown({ Set-DarkCaption })
 Enable-DoubleBuffer $script:form
 
 # ---------------------------------------------------------------- 刊头 --
+# 白底刊头：左侧是 DSH 运行状态（绿点 + 大字 + PID/时长），
+# 右侧是 DeepSeek 服务状态与 DSH 版本两行。分隔竖线 x=194 与下方信息带的
+# 第一条分隔线对齐。底部用一条 2px 品牌蓝收边，是整页唯一的粗线。
 $script:header = New-Object System.Windows.Forms.Panel
 $script:header.Dock      = [System.Windows.Forms.DockStyle]::Top
-$script:header.Height    = S 104
-$script:header.BackColor = $C.Ink
+$script:header.Height    = S 118
+$script:header.BackColor = $C.Paper
 Enable-DoubleBuffer $script:header
 $script:header.Add_Paint({
     param($s, $e)
     $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    # 刊头与操作台之间的一条品牌蓝：整套界面唯一的高饱和横线
+    # 刊头下沿的品牌蓝：整套界面唯一的高饱和粗线
     $line = New-Object System.Drawing.SolidBrush($C.Accent)
     $e.Graphics.FillRectangle($line, 0, ($s.Height - (S 2)), $s.Width, (S 2))
     $line.Dispose()
@@ -1891,50 +2051,108 @@ $script:header.Add_Paint({
         }
     }
     $sb = New-Object System.Drawing.SolidBrush($dot)
-    $e.Graphics.FillEllipse($sb, (S 292), (S 28), (S 11), (S 11))
+    $e.Graphics.FillEllipse($sb, (S 18), (S 31), (S 12), (S 12))
     $sb.Dispose()
 })
 $script:form.Controls.Add($script:header)
 
-$labApp = New-Object System.Windows.Forms.Label
-$labApp.Text      = 'DeepSeek Harness'
-$labApp.Font      = New-Font 20 ([System.Drawing.FontStyle]::Bold) $script:DisplayFont
-$labApp.ForeColor = $C.White
-$labApp.BackColor = $C.Ink
-$labApp.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$labApp.Location  = New-Object System.Drawing.Point((S 18), (S 14))
-$labApp.Size      = New-Object System.Drawing.Size((S 270), (S 40))
-$script:header.Controls.Add($labApp)
-
-$labSub = New-Object System.Windows.Forms.Label
-$labSub.Text      = '本地服务控制台'
-$labSub.Font      = New-Font 10.5
-$labSub.ForeColor = $C.HeaderSub
-$labSub.BackColor = $C.Ink
-$labSub.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$labSub.Location  = New-Object System.Drawing.Point((S 18), (S 52))
-$labSub.Size      = New-Object System.Drawing.Size((S 240), (S 20))
-$script:header.Controls.Add($labSub)
-
 $script:labStatus = New-Object System.Windows.Forms.Label
 $script:labStatus.Text      = '检测中'
 $script:labStatus.Font      = New-Font 22 ([System.Drawing.FontStyle]::Bold)
-$script:labStatus.ForeColor = $C.White
-$script:labStatus.BackColor = $C.Ink
+$script:labStatus.ForeColor = $C.Ink
+$script:labStatus.BackColor = $C.Paper
 $script:labStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labStatus.Location  = New-Object System.Drawing.Point((S 306), (S 14))
-$script:labStatus.Size      = New-Object System.Drawing.Size((S 150), (S 38))
+$script:labStatus.Location  = New-Object System.Drawing.Point((S 37), (S 14))
+$script:labStatus.Size      = New-Object System.Drawing.Size((S 150), (S 40))
 $script:header.Controls.Add($script:labStatus)
 
 $script:labDetail = New-Object System.Windows.Forms.Label
 $script:labDetail.Font      = New-Font 9
-$script:labDetail.ForeColor = $C.HeaderSub
-$script:labDetail.BackColor = $C.Ink
+$script:labDetail.ForeColor = $C.TextSub
+$script:labDetail.BackColor = $C.Paper
 $script:labDetail.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $script:labDetail.AutoEllipsis = $true
-$script:labDetail.Location  = New-Object System.Drawing.Point((S 306), (S 54))
+$script:labDetail.Location  = New-Object System.Drawing.Point((S 38), (S 55))
 $script:labDetail.Size      = New-Object System.Drawing.Size((S 150), (S 18))
 $script:header.Controls.Add($script:labDetail)
+
+# 刊头左区（运行状态）与右区（服务状态 + 版本）之间的发丝竖线
+$headerRule = New-Object System.Windows.Forms.Panel
+$headerRule.Location  = New-Object System.Drawing.Point((S 194), (S 22))
+$headerRule.Size      = New-Object System.Drawing.Size(1, (S 74))
+$headerRule.BackColor = $C.Line
+$script:header.Controls.Add($headerRule)
+
+# ---- 刊头右区：API 服务状态 + DSH 版本（两行同构）----
+# 两行共用同一字号/字重：标签灰色，值用语义色或墨色。不设独立按钮：
+# 点击状态词（正常/异常等）立即刷新 API 状态；点击版本号立即检查更新。
+$script:HeaderRowFont  = New-Font 13.5 ([System.Drawing.FontStyle]::Bold)
+$script:HeaderLinkFont = New-Object System.Drawing.Font($script:HeaderRowFont,
+    ([System.Drawing.FontStyle]::Bold -bor [System.Drawing.FontStyle]::Underline))
+
+# 第一行：API服务状态正常（前缀灰色，状态词按健康度着色且可点击）
+$script:labDsPrefix = New-Object System.Windows.Forms.Label
+$script:labDsPrefix.Text      = 'API服务状态'
+$script:labDsPrefix.Font      = $script:HeaderRowFont
+$script:labDsPrefix.ForeColor = $C.TextMute
+$script:labDsPrefix.BackColor = $C.Paper
+$script:labDsPrefix.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labDsPrefix.Location  = New-Object System.Drawing.Point((S 211), (S 15))
+$script:labDsPrefix.Size      = New-Object System.Drawing.Size((S 120), (S 28))
+$script:header.Controls.Add($script:labDsPrefix)
+
+$script:labDsStatus = New-Object System.Windows.Forms.Label
+$script:labDsStatus.Text      = '待刷新'
+$script:labDsStatus.Font      = $script:HeaderRowFont
+$script:labDsStatus.ForeColor = $C.TextMute
+$script:labDsStatus.BackColor = $C.Paper
+$script:labDsStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labDsStatus.AutoEllipsis = $true
+$script:labDsStatus.Location  = New-Object System.Drawing.Point((S 331), (S 15))
+$script:labDsStatus.Size      = New-Object System.Drawing.Size((S 120), (S 28))
+$script:labDsStatus.Cursor    = [System.Windows.Forms.Cursors]::Hand
+$script:labDsStatus.Add_Click({ Start-DsStatusQuery })
+$script:labDsStatus.Add_MouseEnter({ param($s, $e) $s.Font = $script:HeaderLinkFont })
+$script:labDsStatus.Add_MouseLeave({ param($s, $e) $s.Font = $script:HeaderRowFont })
+$script:header.Controls.Add($script:labDsStatus)
+
+# 第二行：DSH版本：0.3.0-rc.4（标签灰色、版本号墨色且可点击），更新结果小字放在版本号下方
+$script:labVerLab = New-Object System.Windows.Forms.Label
+$script:labVerLab.Text      = 'DSH版本：'
+$script:labVerLab.Font      = $script:HeaderRowFont
+$script:labVerLab.ForeColor = $C.TextMute
+$script:labVerLab.BackColor = $C.Paper
+$script:labVerLab.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labVerLab.Location  = New-Object System.Drawing.Point((S 211), (S 51))
+$script:labVerLab.Size      = New-Object System.Drawing.Size((S 110), (S 28))
+$script:header.Controls.Add($script:labVerLab)
+
+$script:dshVersion = Get-DshVersion
+
+$script:labVersion = New-Object System.Windows.Forms.Label
+$script:labVersion.Text      = $script:dshVersion
+$script:labVersion.Font      = $script:HeaderRowFont
+$script:labVersion.ForeColor = $C.Ink
+$script:labVersion.BackColor = $C.Paper
+$script:labVersion.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labVersion.AutoEllipsis = $true
+$script:labVersion.Location  = New-Object System.Drawing.Point((S 322), (S 51))
+$script:labVersion.Size      = New-Object System.Drawing.Size((S 130), (S 28))
+$script:labVersion.Cursor    = [System.Windows.Forms.Cursors]::Hand
+$script:labVersion.Add_Click({ Start-VersionCheck })
+$script:labVersion.Add_MouseEnter({ param($s, $e) $s.Font = $script:HeaderLinkFont; $s.ForeColor = $C.AccentDeep })
+$script:labVersion.Add_MouseLeave({ param($s, $e) $s.Font = $script:HeaderRowFont; $s.ForeColor = $C.Ink })
+$script:header.Controls.Add($script:labVersion)
+
+$script:labUpdateMsg = New-Object System.Windows.Forms.Label
+$script:labUpdateMsg.Font      = New-Font 8.5
+$script:labUpdateMsg.ForeColor = $C.TextMute
+$script:labUpdateMsg.BackColor = $C.Paper
+$script:labUpdateMsg.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+$script:labUpdateMsg.Location  = New-Object System.Drawing.Point((S 322), (S 82))
+$script:labUpdateMsg.Size      = New-Object System.Drawing.Size((S 180), (S 16))
+$script:labUpdateMsg.AutoEllipsis = $true
+$script:header.Controls.Add($script:labUpdateMsg)
 
 # ---- 自绘「最小化」按钮（右上角，浮在刊头之上）----
 #
@@ -1944,7 +2162,7 @@ $script:header.Controls.Add($script:labDetail)
 $script:btnMin = New-Object System.Windows.Forms.Panel
 $script:btnMin.Size      = New-Object System.Drawing.Size((S 32), (S 24))
 $script:btnMin.Location  = New-Object System.Drawing.Point((S 510), (S 20))
-$script:btnMin.BackColor = $C.Ink
+$script:btnMin.BackColor = $C.Paper
 $script:btnMin.Cursor    = [System.Windows.Forms.Cursors]::Hand
 $script:btnMin.Tag       = @{ Hover = 0.0 }
 Enable-DoubleBuffer $script:btnMin
@@ -1954,14 +2172,14 @@ $script:btnMin.Add_Paint({
     $t = [double]$s.Tag.Hover
     if ($t -gt 0.01) {
         $bg = [System.Drawing.Color]::FromArgb(
-            [int]($C.Ink.R + ($C.InkSoft.R - $C.Ink.R) * $t),
-            [int]($C.Ink.G + ($C.InkSoft.G - $C.Ink.G) * $t),
-            [int]($C.Ink.B + ($C.InkSoft.B - $C.Ink.B) * $t))
+            [int]($C.Paper.R + ($C.HoverMist.R - $C.Paper.R) * $t),
+            [int]($C.Paper.G + ($C.HoverMist.G - $C.Paper.G) * $t),
+            [int]($C.Paper.B + ($C.HoverMist.B - $C.Paper.B) * $t))
         $br = New-Object System.Drawing.SolidBrush($bg)
         $e.Graphics.FillRectangle($br, 0, 0, $s.Width, $s.Height)
         $br.Dispose()
     }
-    $pen = New-Object System.Drawing.Pen($C.HeaderSub, 1.6)
+    $pen = New-Object System.Drawing.Pen($C.TextSub, 1.6)
     $y = [int]($s.Height / 2)
     $e.Graphics.DrawLine($pen, [int]($s.Width * 0.28), $y, [int]($s.Width * 0.72), $y)
     $pen.Dispose()
@@ -1977,9 +2195,9 @@ $script:AnimTargets[$script:btnMin] = 0.0
 $script:form.Controls.Add($script:btnMin)
 $script:btnMin.BringToFront()
 
-# ------------------------------------------------------------ 四块信息带 --
-# 一行四块：系统资源 | DSH 版本 | 浏览器 | 账户余额
-# 块之间用 1px 发丝竖线分隔，不用卡片。
+# ------------------------------------------------------------ 信息带 --
+# 一行三块：系统资源 | 浏览器 | 账户余额（DeepSeek 服务状态与 DSH 版本已移入刊头）
+# 块之间用 1px 发丝竖线分隔，不用卡片。三列等距网格：18+160 | 211+114 | 358+170。
 # ---- 第 1 块：系统资源（纵向三行） ----
 $script:labResCap = New-Object System.Windows.Forms.Label
 $script:labResCap.Text      = '系统资源'
@@ -1987,14 +2205,15 @@ $script:labResCap.Font      = New-Font 9.5
 $script:labResCap.ForeColor = $C.TextMute
 $script:labResCap.BackColor = $C.Paper
 $script:labResCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labResCap.Location  = New-Object System.Drawing.Point((S 14), (S 116))
-$script:labResCap.Size      = New-Object System.Drawing.Size((S 128), (S 18))
+$script:labResCap.Location  = New-Object System.Drawing.Point((S 18), (S 132))
+$script:labResCap.Size      = New-Object System.Drawing.Size((S 160), (S 18))
 $script:form.Controls.Add($script:labResCap)
 
-$script:ResFont = New-Font 9.5
+# 资源三行：11.5pt 加粗、标签用更深的石板灰，行高 24，三行正好填满到信息带底边 y=224
+$script:ResFont = New-Font 11.5 ([System.Drawing.FontStyle]::Bold)
 $script:resLine = New-Object System.Windows.Forms.Panel
-$script:resLine.Location  = New-Object System.Drawing.Point((S 14), (S 136))
-$script:resLine.Size      = New-Object System.Drawing.Size((S 128), (S 60))
+$script:resLine.Location  = New-Object System.Drawing.Point((S 18), (S 152))
+$script:resLine.Size      = New-Object System.Drawing.Size((S 160), (S 72))
 $script:resLine.BackColor = $C.Paper
 Enable-DoubleBuffer $script:resLine
 $script:resLine.Add_Paint({
@@ -2005,34 +2224,34 @@ $script:resLine.Add_Paint({
     $fmt = New-Object System.Drawing.StringFormat
     $fmt.LineAlignment = [System.Drawing.StringAlignment]::Center
     $fmt.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
-    $mute = New-Object System.Drawing.SolidBrush($C.TextMute)
+    $mute = New-Object System.Drawing.SolidBrush($C.TextSub)
 
     $cpuDshText = if ($null -ne $script:perfCpuDsh) { '{0:0}%' -f $script:perfCpuDsh } else { '—' }
     $cpuTotText = if ($null -ne $script:perfCpuTotal) { '{0:0}%' -f $script:perfCpuTotal } else { '—' }
-    $cpuDshColor = if ($null -ne $script:perfCpuDsh) { Get-UsageColor $script:perfCpuDsh } else { $C.TextMute }
-    $cpuTotColor = if ($null -ne $script:perfCpuTotal) { Get-UsageColor $script:perfCpuTotal } else { $C.TextMute }
+    $cpuDshColor = if ($null -ne $script:perfCpuDsh) { Get-UsageColor $script:perfCpuDsh } else { $C.TextSub }
+    $cpuTotColor = if ($null -ne $script:perfCpuTotal) { Get-UsageColor $script:perfCpuTotal } else { $C.TextSub }
 
     $memDshText = if ($null -ne $script:perfMemDshPct) { '{0:0}%' -f $script:perfMemDshPct } else { '—' }
     $memTotText = if ($null -ne $script:perfMemTotal) { '{0:0}%' -f $script:perfMemTotal } else { '—' }
-    $memDshColor = if ($null -ne $script:perfMemDshPct) { Get-UsageColor $script:perfMemDshPct } else { $C.TextMute }
-    $memTotColor = if ($null -ne $script:perfMemTotal) { Get-UsageColor $script:perfMemTotal } else { $C.TextMute }
+    $memDshColor = if ($null -ne $script:perfMemDshPct) { Get-UsageColor $script:perfMemDshPct } else { $C.TextSub }
+    $memTotColor = if ($null -ne $script:perfMemTotal) { Get-UsageColor $script:perfMemTotal } else { $C.TextSub }
 
     $diskDshText = if ($null -ne $script:perfDiskDshPct) { '{0:0.00}%' -f $script:perfDiskDshPct } else { '—' }
     $diskTotText = if ($null -ne $script:perfDiskTotal) { '{0:0}%' -f $script:perfDiskTotal } else { '—' }
-    $diskDshColor = if ($null -ne $script:perfDiskDshPct) { Get-UsageColor $script:perfDiskDshPct } else { $C.TextMute }
-    $diskTotColor = if ($null -ne $script:perfDiskTotal) { Get-UsageColor $script:perfDiskTotal } else { $C.TextMute }
+    $diskDshColor = if ($null -ne $script:perfDiskDshPct) { Get-UsageColor $script:perfDiskDshPct } else { $C.TextSub }
+    $diskTotColor = if ($null -ne $script:perfDiskTotal) { Get-UsageColor $script:perfDiskTotal } else { $C.TextSub }
 
     $items = @(
         @{ Label='CPU';  Dsh=$cpuDshText;  DshColor=$cpuDshColor;  Tot=$cpuTotText;  TotColor=$cpuTotColor },
         @{ Label='内存'; Dsh=$memDshText;  DshColor=$memDshColor;  Tot=$memTotText;  TotColor=$memTotColor },
         @{ Label='磁盘'; Dsh=$diskDshText; DshColor=$diskDshColor; Tot=$diskTotText; TotColor=$diskTotColor }
     )
-    $rowH = [float](S 20)
-    $labelW = [float](S 36)
+    $rowH = [float](S 24)
+    $labelW = [float](S 46)
     $gap  = [float](S 4)
     for ($i = 0; $i -lt $items.Count; $i++) {
         $it = $items[$i]
-        $y = [float](S (20 * $i))
+        $y = [float](S (24 * $i))
         $g.DrawString($it.Label, $script:ResFont, $mute,
             [System.Drawing.RectangleF]::new(0, $y, $labelW, $rowH), $fmt)
         $cursor = $labelW
@@ -2059,57 +2278,18 @@ $script:resLine.Add_Paint({
 $script:form.Controls.Add($script:resLine)
 
 $sep1 = New-Object System.Windows.Forms.Panel
-$sep1.Location  = New-Object System.Drawing.Point((S 145), (S 116))
+$sep1.Location  = New-Object System.Drawing.Point((S 194), (S 132))
 $sep1.Size      = New-Object System.Drawing.Size(1, (S 92))
 $sep1.BackColor = $C.Line
 $script:form.Controls.Add($sep1)
 
-# ---- 第 2 块：DSH 版本 + 检查更新 ----
-$script:labVerCap = New-Object System.Windows.Forms.Label
-$script:labVerCap.Text      = 'DSH 版本'
-$script:labVerCap.Font      = New-Font 9.5
-$script:labVerCap.ForeColor = $C.TextMute
-$script:labVerCap.BackColor = $C.Paper
-$script:labVerCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labVerCap.Location  = New-Object System.Drawing.Point((S 148), (S 116))
-$script:labVerCap.Size      = New-Object System.Drawing.Size((S 120), (S 18))
-$script:form.Controls.Add($script:labVerCap)
-
-$script:dshVersion = Get-DshVersion
-
-$script:labVersion = New-Object System.Windows.Forms.Label
-$script:labVersion.Text      = $script:dshVersion
-$script:labVersion.Font      = New-Object System.Drawing.Font('Consolas', [float]13, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-$script:labVersion.ForeColor = $C.TextMain
-$script:labVersion.BackColor = $C.Paper
-$script:labVersion.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labVersion.AutoEllipsis = $true
-$script:labVersion.Location  = New-Object System.Drawing.Point((S 148), (S 136))
-$script:labVersion.Size      = New-Object System.Drawing.Size((S 120), (S 26))
-$script:form.Controls.Add($script:labVersion)
-
-$script:btnCheckUpdate = New-FlatButton (S 148) (S 164) (S 72) (S 24) '检查更新' `
-    $C.Paper $C.Accent $C.AccentSoft $C.Line 9.5 { Start-VersionCheck }
-$script:btnCheckUpdate.TabIndex = 5
-$script:form.Controls.Add($script:btnCheckUpdate)
-
-$script:labUpdateMsg = New-Object System.Windows.Forms.Label
-$script:labUpdateMsg.Font      = New-Font 8
-$script:labUpdateMsg.ForeColor = $C.TextMute
-$script:labUpdateMsg.BackColor = $C.Paper
-$script:labUpdateMsg.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labUpdateMsg.Location  = New-Object System.Drawing.Point((S 148), (S 190))
-$script:labUpdateMsg.Size      = New-Object System.Drawing.Size((S 120), (S 14))
-$script:labUpdateMsg.AutoEllipsis = $true
-$script:form.Controls.Add($script:labUpdateMsg)
-
 $sep2 = New-Object System.Windows.Forms.Panel
-$sep2.Location  = New-Object System.Drawing.Point((S 271), (S 116))
+$sep2.Location  = New-Object System.Drawing.Point((S 341), (S 132))
 $sep2.Size      = New-Object System.Drawing.Size(1, (S 92))
 $sep2.BackColor = $C.Line
 $script:form.Controls.Add($sep2)
 
-# ---- 第 3 块：浏览器 ----
+# ---- 第 2 块：浏览器 ----
 # 先读上次保存的浏览器选择，再建按钮，避免首帧闪回默认值
 Load-PanelSettings
 
@@ -2119,12 +2299,12 @@ $labBrowser.Font      = New-Font 9.5
 $labBrowser.ForeColor = $C.TextMute
 $labBrowser.BackColor = $C.Paper
 $labBrowser.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$labBrowser.Location  = New-Object System.Drawing.Point((S 274), (S 116))
-$labBrowser.Size      = New-Object System.Drawing.Size((S 112), (S 18))
+$labBrowser.Location  = New-Object System.Drawing.Point((S 211), (S 132))
+$labBrowser.Size      = New-Object System.Drawing.Size((S 114), (S 18))
 $script:form.Controls.Add($labBrowser)
 
 $script:segBrowser = New-Object System.Windows.Forms.Panel
-$script:segBrowser.Location  = New-Object System.Drawing.Point((S 274), (S 136))
+$script:segBrowser.Location  = New-Object System.Drawing.Point((S 211), (S 152))
 $script:segBrowser.Size      = New-Object System.Drawing.Size((S 108), (S 72))
 $script:segBrowser.BackColor = $C.Paper
 $script:segBrowser.TabStop   = $false
@@ -2162,30 +2342,24 @@ $script:segBrowser.Controls.Add($script:btnBrowserChrome)
 $script:form.Controls.Add($script:segBrowser)
 Update-BrowserUi
 
-$sep3 = New-Object System.Windows.Forms.Panel
-$sep3.Location  = New-Object System.Drawing.Point((S 389), (S 116))
-$sep3.Size      = New-Object System.Drawing.Size(1, (S 92))
-$sep3.BackColor = $C.Line
-$script:form.Controls.Add($sep3)
-
-# ---- 第 4 块：账户余额（刷新 + 充值） ----
+# ---- 第 3 块：账户余额（刷新 + 充值） ----
 $script:labBalCap = New-Object System.Windows.Forms.Label
 $script:labBalCap.Text      = '账户余额'
 $script:labBalCap.Font      = New-Font 9.5
 $script:labBalCap.ForeColor = $C.TextMute
 $script:labBalCap.BackColor = $C.Paper
 $script:labBalCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labBalCap.Location  = New-Object System.Drawing.Point((S 392), (S 116))
-$script:labBalCap.Size      = New-Object System.Drawing.Size((S 140), (S 18))
+$script:labBalCap.Location  = New-Object System.Drawing.Point((S 358), (S 132))
+$script:labBalCap.Size      = New-Object System.Drawing.Size((S 170), (S 18))
 $script:form.Controls.Add($script:labBalCap)
 
-$script:btnRefresh = New-FlatButton (S 392) (S 184) (S 46) (S 22) '刷新' `
-    $C.Surface $C.Accent $C.AccentSoft $C.Line 8.5 { Start-BalanceQuery; Update-Ui }
+$script:btnRefresh = New-FlatButton (S 358) (S 200) (S 50) (S 24) '刷新' `
+    $C.Surface $C.Accent $C.AccentSoft $C.Line 9 { Start-BalanceQuery; Update-Ui }
 $script:btnRefresh.TabIndex = 1
 $script:form.Controls.Add($script:btnRefresh)
 
-$script:btnTopUp = New-FlatButton (S 442) (S 184) (S 40) (S 22) '充值' `
-    $C.Paper $C.Accent $C.AccentSoft -Size 8 -OnClick { Open-TopUpPage }
+$script:btnTopUp = New-FlatButton (S 414) (S 200) (S 44) (S 24) '充值' `
+    $C.Paper $C.Accent $C.AccentSoft -Size 9 -OnClick { Open-TopUpPage }
 $script:btnTopUp.TabIndex = 8
 $script:form.Controls.Add($script:btnTopUp)
 
@@ -2195,44 +2369,51 @@ $script:labBal.ForeColor = $C.TextMain
 $script:labBal.BackColor = $C.Paper
 $script:labBal.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $script:labBal.AutoEllipsis = $true
-$script:labBal.Location  = New-Object System.Drawing.Point((S 392), (S 136))
-$script:labBal.Size      = New-Object System.Drawing.Size((S 140), (S 44))
+$script:labBal.Location  = New-Object System.Drawing.Point((S 358), (S 150))
+$script:labBal.Size      = New-Object System.Drawing.Size((S 170), (S 46))
 $script:labBal.Text      = '—'
 $script:form.Controls.Add($script:labBal)
 
-$blocksLine = New-Hairline (S 14) (S 212) (S 518)
+$blocksLine = New-Hairline (S 0) (S 236) (S 546)
 $script:form.Controls.Add($blocksLine)
 
 # ---------------------------------------------------------------- 操作区 --
-$script:btnPrimary = New-FlatButton (S 14) (S 222) (S 518) (S 58) '打开 Web UI' `
-    $C.Accent $C.White $C.AccentDeep -Size 15 -OnClick {
+# 三行按钮，内边距 18、内容宽 510：
+#   第一行  打开 Web UI（与重启面板同形，仅文字为蓝色，352）｜重启面板（冷雾白，148）
+#   第二行  重启 DSH（蓝底白字，整行 510）
+#   第三行  结束 DSH（白底红字，150）｜结束 DSH 并关闭面板（红底白字，350）—— 150:350 = 3:7
+$script:btnPrimary = New-FlatButton (S 18) (S 250) (S 352) (S 54) '打开 Web UI' `
+    $C.Surface $C.AccentDeep $C.AccentSoft -Border $C.Line -Size 12 -OnClick {
         if ($script:uiState -eq 'run') { Open-WebUi }
         elseif ($script:uiState -ne 'start') { Invoke-StartHarness }
     }
 $script:btnPrimary.TabIndex = 0
 $script:form.Controls.Add($script:btnPrimary)
 
-$script:btnRestart = New-FlatButton (S 14) (S 294) (S 166) (S 46) '重启 DSH' `
-    $C.Surface $C.TextMain $C.AccentSoft $C.Line 10.5 { Restart-Harness }
+$script:btnRestartPanel = New-FlatButton (S 380) (S 250) (S 148) (S 54) '重启面板' `
+    $C.Surface $C.Ink $C.AccentSoft -Border $C.Line -Size 12 -OnClick { Restart-Panel }
+$script:btnRestartPanel.TabIndex = 10
+$script:form.Controls.Add($script:btnRestartPanel)
+
+$script:btnRestart = New-FlatButton (S 18) (S 314) (S 510) (S 46) '重启 DSH' `
+    $C.Accent $C.White $C.AccentDeep -Size 12 -OnClick { Restart-Harness }
 $script:btnRestart.TabIndex = 2
 $script:form.Controls.Add($script:btnRestart)
 
-$script:btnStopOnly = New-FlatButton (S 190) (S 294) (S 166) (S 46) '结束 DSH' `
-    $C.Surface $C.Danger $C.DangerSoft $C.Line 10.5 { Stop-DshOnly }
+$script:btnStopOnly = New-FlatButton (S 18) (S 370) (S 150) (S 46) '结束 DSH' `
+    $C.Paper $C.Danger $C.DangerSoft -Border $C.Line -Size 11.5 -OnClick { Stop-DshOnly }
 $script:btnStopOnly.TabIndex = 3
 $script:form.Controls.Add($script:btnStopOnly)
 
-$script:btnExit = New-FlatButton (S 366) (S 294) (S 166) (S 46) '结束并关闭' `
-    $C.Surface $C.Danger $C.DangerSoft $C.Line 10.5 { Exit-WithStop }
+$script:btnExit = New-FlatButton (S 178) (S 370) (S 350) (S 46) '结束 DSH 并关闭面板' `
+    $C.Danger $C.White $C.DangerDeep -Size 11.5 -OnClick { Exit-WithStop }
 $script:btnExit.TabIndex = 4
 $script:form.Controls.Add($script:btnExit)
 
 $script:tipVersion = New-Object System.Windows.Forms.ToolTip
-$script:tipVersion.SetToolTip($script:labVersion, '当前版本 ' + $script:dshVersion + '（来自 service.cmd 锁定的 checkout）')
+$script:tipVersion.SetToolTip($script:labVersion, '当前版本 ' + $script:dshVersion + '（来自 service.cmd 锁定的 checkout）· 点击检查更新（只检查，不升级）')
 $script:tipRefresh = New-Object System.Windows.Forms.ToolTip
 $script:tipRefresh.SetToolTip($script:btnRefresh, '余额每 90 秒自动刷新')
-$script:tipCheck = New-Object System.Windows.Forms.ToolTip
-$script:tipCheck.SetToolTip($script:btnCheckUpdate, '从 npm 查询最新版本，只检查不升级')
 
 $script:tipBrowser = New-Object System.Windows.Forms.ToolTip
 $script:tipBrowser.SetToolTip($labBrowser, '打开 Web UI 使用的浏览器；选择会被记住，重启面板后不变')
@@ -2243,12 +2424,17 @@ $script:tipRes = New-Object System.Windows.Forms.ToolTip
 $script:tipRes.SetToolTip($script:resLine, '格式：DSH/总；鼠标停留查看 GB 明细')
 $script:tipTopUp = New-Object System.Windows.Forms.ToolTip
 $script:tipTopUp.SetToolTip($script:btnTopUp, '打开 DeepSeek 充值页')
+$script:tipDsStatus = New-Object System.Windows.Forms.ToolTip
+$script:tipDsStatus.SetToolTip($script:labDsStatus, 'API 服务状态（DeepSeek 官方公开 JSON，未调用模型）· 点击状态词立即刷新，每 90 秒自动刷新')
+$script:tipDsStatus.SetToolTip($script:labDsPrefix, 'API 服务状态（DeepSeek 官方公开 JSON，未调用模型）· 点击状态词立即刷新，每 90 秒自动刷新')
 $script:tipExit = New-Object System.Windows.Forms.ToolTip
 $script:tipExit.SetToolTip($script:btnExit, '结束 DSH 服务并关闭面板')
 $script:tipStopOnly = New-Object System.Windows.Forms.ToolTip
 $script:tipStopOnly.SetToolTip($script:btnStopOnly, '只结束 DSH 服务并关闭 Web UI，面板保持打开')
 $script:tipRestart = New-Object System.Windows.Forms.ToolTip
 $script:tipRestart.SetToolTip($script:btnRestart, '重启 DSH 服务，会话记录与密钥不会丢失')
+$script:tipRestartPanel = New-Object System.Windows.Forms.ToolTip
+$script:tipRestartPanel.SetToolTip($script:btnRestartPanel, '只重启控制面板窗口，不重启 DSH 服务')
 
 # ============================================================== 界面刷新 ==
 
@@ -2266,11 +2452,24 @@ function Update-Ui {
             $script:svcStart = $null
         }
         if ($script:svcPid -eq 0) {
-            $newPid = Get-ServicePid
-            if ($newPid -ne 0) {
-                $script:svcPid = $newPid
-                try { $script:svcStart = (Get-Process -Id $newPid).StartTime } catch { $script:svcStart = Get-Date }
-                if (-not $script:managed) { $script:webUrl = Get-UrlFromLog }
+            # 面板自己拉起的服务：直接用启动时持有的根进程 PID（cmd 根进程与整棵
+            # node/dsh 子进程同生共死），省掉首次 Get-NetTCPConnection 的 350~930ms 阻塞。
+            if ($script:managed -and $script:svcProc) {
+                try {
+                    $rootPid = [int]$script:svcProc.Id
+                    if ($rootPid -gt 0 -and (Test-PidAlive $rootPid)) {
+                        $script:svcPid   = $rootPid
+                        if (-not $script:svcStart) { $script:svcStart = $script:svcProc.StartTime }
+                    }
+                } catch { }
+            }
+            if ($script:svcPid -eq 0) {
+                $newPid = Get-ServicePid
+                if ($newPid -ne 0) {
+                    $script:svcPid = $newPid
+                    try { $script:svcStart = (Get-Process -Id $newPid).StartTime } catch { $script:svcStart = Get-Date }
+                    if (-not $script:managed) { $script:webUrl = Get-UrlFromLog }
+                }
             }
         }
         $script:uiState        = 'run'
@@ -2301,7 +2500,7 @@ function Update-Ui {
                 $script:labDetail.Text = '点击下方按钮启动服务'
             }
         } else {
-            # 启动过程由 Start-HarnessService 的 1 秒轮询维护 stage/elapsed
+            # 启动过程由 serviceStartTimer 的 250ms 轮询维护 stage/elapsed
             $script:labStatus.Text = '启动中'
             $script:labDetail.Text = $(if ($script:startupStage) { $script:startupStage }
                                        else { '正在启动服务进程…' })
@@ -2349,29 +2548,24 @@ function Update-Ui {
     # 版本块检查状态
     switch ($script:verState) {
         'checking' {
-            # 按钮本身已显示“检查中…”，下面不再重复
-            $script:labUpdateMsg.Text      = ''
-            $script:btnCheckUpdate.Text    = '检查中…'
+            $script:labUpdateMsg.Text      = '检查中…'
+            $script:labUpdateMsg.ForeColor = $C.TextMute
         }
         'latest' {
             if ($script:dshVersion -eq '未知') { $script:labUpdateMsg.Text = '最新 ' + $script:verLatest }
             else { $script:labUpdateMsg.Text = '已是最新' }
             $script:labUpdateMsg.ForeColor = $C.Green
-            $script:btnCheckUpdate.Text    = '检查更新'
         }
         'outdated' {
             $script:labUpdateMsg.Text      = 'latest:' + $script:verLatest
-            $script:labUpdateMsg.ForeColor = $C.Accent
-            $script:btnCheckUpdate.Text    = '检查更新'
+            $script:labUpdateMsg.ForeColor = $C.AccentDeep
         }
         'error' {
             $script:labUpdateMsg.Text      = '检查失败'
             $script:labUpdateMsg.ForeColor = $C.Danger
-            $script:btnCheckUpdate.Text    = '检查更新'
         }
         default {
             $script:labUpdateMsg.Text      = ''
-            $script:btnCheckUpdate.Text    = '检查更新'
         }
     }
 
@@ -2388,22 +2582,23 @@ function Update-Ui {
                 $script:btnPrimary.ForeColor = $C.White
                 $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.Gray
                 $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.Gray
+                $script:btnPrimary.FlatAppearance.BorderColor = $C.Gray
             } else {
                 $script:btnPrimary.Text     = '打开 Web UI'
                 $script:btnPrimary.Enabled  = $true
-                $script:btnPrimary.BackColor = $C.Accent
-                $script:btnPrimary.ForeColor = $C.White
-                $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentDeep
-                $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentDeep
+                $script:btnPrimary.BackColor = $C.Surface
+                $script:btnPrimary.ForeColor = $C.AccentDeep
+                $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentSoft
+                $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentSoft
+                $script:btnPrimary.FlatAppearance.BorderColor = $C.Line
             }
             $script:btnRestart.Enabled = $true
             $script:btnRestart.Text    = '重启 DSH'
+            $script:btnRestartPanel.Enabled = $true
             $script:btnStopOnly.Enabled = $true
             $script:btnStopOnly.Text    = '结束 DSH'
             $script:btnExit.Enabled    = $true
-            $script:btnExit.Text       = '结束并关闭'
-            $script:btnExit.ForeColor  = $C.Danger
-            $script:btnExit.FlatAppearance.MouseOverBackColor = $C.DangerSoft
+            $script:btnExit.Text       = '结束 DSH 并关闭面板'
         }
         'start' {
             # 故意保持 Enabled，否则 WinForms 会把文字强制画成灰色、对比度很差；
@@ -2417,29 +2612,68 @@ function Update-Ui {
             $script:btnPrimary.ForeColor = $C.White
             $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.Gray
             $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.Gray
+            $script:btnPrimary.FlatAppearance.BorderColor = $C.Gray
             $script:btnRestart.Enabled  = $false
+            # 启动途中重启面板会让新实例误以为服务没起来，可能重复拉起；此阶段禁用。
+            $script:btnRestartPanel.Enabled = $false
             $script:btnStopOnly.Enabled = $true
             $script:btnStopOnly.Text    = '结束 DSH'
             $script:btnExit.Enabled     = $true
             $script:btnExit.Text        = '关闭面板'
-            $script:btnExit.ForeColor   = $C.TextSub
-            $script:btnExit.FlatAppearance.MouseOverBackColor = $C.AccentSoft
         }
         default {
             $script:btnPrimary.Text     = '启动服务'
             $script:btnPrimary.Enabled  = $true
-            $script:btnPrimary.BackColor = $C.Accent
-            $script:btnPrimary.ForeColor = $C.White
-            $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentDeep
-            $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentDeep
+            $script:btnPrimary.BackColor = $C.Surface
+            $script:btnPrimary.ForeColor = $C.AccentDeep
+            $script:btnPrimary.FlatAppearance.MouseOverBackColor = $C.AccentSoft
+            $script:btnPrimary.FlatAppearance.MouseDownBackColor = $C.AccentSoft
+            $script:btnPrimary.FlatAppearance.BorderColor = $C.Line
             $script:btnRestart.Enabled  = $false
+            $script:btnRestartPanel.Enabled = $true
             $script:btnStopOnly.Enabled = $false
             $script:btnStopOnly.Text    = '结束 DSH'
             $script:btnExit.Enabled     = $true
             $script:btnExit.Text        = '关闭面板'
-            $script:btnExit.ForeColor   = $C.TextSub
-            $script:btnExit.FlatAppearance.MouseOverBackColor = $C.AccentSoft
         }
+    }
+
+    # API 服务状态（DeepSeek 官方公开 JSON，不调用模型）
+    # 前缀「API服务状态」固定为灰色；这里只设置后面的状态词与语义色。
+    # 刷新期间沿用上一次状态词，不显示「获取中…」等加载提示。
+    switch ($script:dsStatusState) {
+        'ok' {
+            $dsText = '正常'
+            $dsColor = $C.Green
+        }
+        'degraded' {
+            $dsText = '性能下降'
+            $dsColor = $C.Amber
+        }
+        'maintenance' {
+            $dsText = '维护中'
+            $dsColor = $C.Amber
+        }
+        'outage' {
+            $dsText = '异常'
+            $dsColor = $C.Danger
+        }
+        'error' {
+            $dsText = '获取失败'
+            $dsColor = $C.Danger
+        }
+        default {
+            $dsText = '待刷新'
+            $dsColor = $C.TextMute
+        }
+    }
+    $script:labDsStatus.Text = $dsText
+    $script:labDsStatus.ForeColor = $dsColor
+    $dsTip = $script:dsStatusDetail + "`n点击状态词立即刷新；每 " + $script:DsStatusInterval + " 秒自动刷新。"
+    if ($dsTip -ne $script:dsStatusTipText) {
+        $script:tipDsStatus.SetToolTip($script:labDsStatus, $dsTip)
+        $script:tipDsStatus.SetToolTip($script:labDsPrefix, $dsTip)
+        $script:dsStatusTipText = $dsTip
     }
 
     # 资源占用（性能采样在 Update-ResourceMetrics 里完成）
@@ -2458,12 +2692,24 @@ function Update-Ui {
 # 状态轮询：每 3 秒检查端口与余额任务
 $script:statusTimer = New-Object System.Windows.Forms.Timer
 $script:statusTimer.Interval = 3000
-$script:statusTimer.Add_Tick({ Receive-VersionResult; Receive-BalanceResult; Receive-DiskUsageScan; Update-ResourceMetrics; Update-Ui })
+$script:statusTimer.Add_Tick({ Receive-VersionResult; Receive-DsStatusResult; Receive-BalanceResult; Receive-DiskUsageScan; Update-ResourceMetrics; Update-Ui })
 
 # 余额自动刷新
 $script:balTimer = New-Object System.Windows.Forms.Timer
 $script:balTimer.Interval = $script:BalanceInterval * 1000
 $script:balTimer.Add_Tick({ Start-BalanceQuery; Update-Ui })
+
+# API 服务状态自动刷新（每 90 秒）。刷新期间保留上一次状态词，不显示加载提示；
+# 手动点击状态词走同一个函数，若上一次请求尚未完成则直接忽略，不会并发重复查询。
+$script:dsTimer = New-Object System.Windows.Forms.Timer
+$script:dsTimer.Interval = $script:DsStatusInterval * 1000
+$script:dsTimer.Add_Tick({ Start-DsStatusQuery })
+
+# 服务启动轮询（250ms）：替代原先在 UI 线程里 Start-Sleep(1s)+DoEvents 的同步等待，
+# 使启动期界面保持可响应、心跳不再出现 1000ms 级别的周期性卡顿。
+$script:serviceStartTimer = New-Object System.Windows.Forms.Timer
+$script:serviceStartTimer.Interval = 250
+$script:serviceStartTimer.Add_Tick({ Update-HarnessStartup })
 
 # 启动读秒：1 秒一次，只更新主按钮的“启动中…Ns”，不跑完整 Update-Ui
 $script:startupTimer = New-Object System.Windows.Forms.Timer
@@ -2598,6 +2844,7 @@ $script:sysMenu.Target = $script:form
 $script:form.Add_Shown({
     try { $script:sysMenu.AssignHandle($script:form.Handle) }
     catch { Write-Log ('系统命令接管失败: ' + $_.Exception.Message) }
+    Start-DsStatusQuery
 })
 
 # 关闭事件：右上角 X 已移除（ControlBox=false），这里只处理非按钮途径的关闭。
@@ -2629,6 +2876,8 @@ $script:form.Add_FormClosing({
 $script:form.Add_FormClosed({
     try { $script:statusTimer.Stop() } catch { }
     try { $script:balTimer.Stop() } catch { }
+    try { $script:dsTimer.Stop() } catch { }
+    try { $script:serviceStartTimer.Stop() } catch { }
     try { $script:animTimer.Stop() } catch { }
     try { if ($script:balPs) { $script:balPs.Dispose() } } catch { }
     try { if ($script:balRs) { $script:balRs.Dispose() } } catch { }
@@ -2662,18 +2911,19 @@ if (-not $createdNew) {
 Write-Log ('面板启动 缩放=' + $script:Scale)
 $script:statusTimer.Start()
 $script:balTimer.Start()
+$script:dsTimer.Start()
 $script:startupTimer.Start()
 $script:animTimer.Start()
 Update-ResourceMetrics
 
-if ((Get-ServicePid) -eq 0) {
+if (-not (Test-HarnessListening)) {
     # 服务未运行：自动拉起。Web UI 的自动打开由面板负责（service.cmd 传了 --no-open）。
     $script:uiState        = 'start'
     $script:labStatus.Text = '正在启动'
     $script:labDetail.Text = '正在准备启动…'
     $script:form.Add_Shown({
         [System.Windows.Forms.Application]::DoEvents()
-        Invoke-StartHarness          # 拉起服务 + Update-Ui（开页交给 dsh）
+        Invoke-StartHarness          # 异步拉起服务；端口/令牌轮询与自动开页由 serviceStartTimer 推进
         Start-BalanceQuery
         Update-Ui
     })
