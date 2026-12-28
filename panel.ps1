@@ -13,7 +13,7 @@
    拉伸，中文笔画不再发虚。所有尺寸在 96 DPI 逻辑单位下设计，运行时按实际
    缩放因子换算，因此改缩放比例不会错位。
 
- 窗口结构（单页，546×434 设计单位；字号不随宽度缩小）
+ 窗口结构（单页，546×420 设计单位；字号不随宽度缩小）
    深色系统标题栏：DeepSeek Harness（按住可拖动）
    白色刊头：左侧为 DSH 运行状态（状态灯 + 大字 + PID / 运行时长）；
              右侧两行为 API服务状态+状态词 与 DSH版本：版本号
@@ -270,6 +270,16 @@ $script:dsStatusTipText  = ''
 $script:dsPs             = $null
 $script:dsRs             = $null
 $script:dsAsync          = $null
+# 左上角「运行中会话数」：后台静默轮询，不阻塞 UI；警告弹窗另用同步检测。
+$script:runningSessionCount = 0
+$script:sessPollIntervalMs  = 3000
+$script:sessLastPollTick    = 0
+$script:sessPollGen         = 0
+$script:sessAsyncGen        = 0
+$script:sessPollError       = ''
+$script:sessPs              = $null
+$script:sessRs              = $null
+$script:sessAsync           = $null
 $script:perfLastSample   = $null
 $script:perfSysPrev      = $null
 $script:perfProcPrev     = @{}
@@ -793,6 +803,7 @@ function Complete-HarnessStartup {
         $script:webUiPhaseStarted = Get-Date
         $script:webUiLaunchDone   = $false
         $script:uiState           = 'run'
+        $script:sessLastPollTick  = 0        # 新服务就绪后立即发起第一次会话数轮询
         Write-Log ('服务已启动 PID=' + $script:svcPid + ' 根PID=' + $rootPid)
         # service.cmd 传了 --no-open，dsh 不会自行拉起浏览器页面；由面板负责打开。
         Write-Log '提示：服务以 --no-open 启动，不会自动打开 Web UI 页面；面板即将自动打开，也可点「打开 Web UI」'
@@ -819,6 +830,9 @@ function Stop-HarnessService {
     # 取消可能仍在进行的异步启动轮询
     $script:startupPending = $false
     try { $script:serviceStartTimer.Stop() } catch { }
+    # 令旧的会话数轮询结果作废，并立刻把左上角计数归零
+    $script:sessPollGen++
+    $script:runningSessionCount = 0
     $portPid = Get-ServicePid
     $rootPid = 0
     try { if ($script:svcProc) { $rootPid = [int]$script:svcProc.Id } } catch { }
@@ -1168,6 +1182,9 @@ function Invoke-StartHarness {
 function Restart-Harness {
     <# 服务运行中时点「重启 DSH」：先停（并关闭 Web UI 页面），再异步起。
        启动完成后由 Complete-HarnessStartup 用新令牌重新打开 Web UI。#>
+    if ($script:exiting) { return }
+    $sessions = Get-RunningDshSessions
+    if (-not (Confirm-RunningSessions -Action '重启 DSH' -Sessions $sessions)) { return }
     $script:labStatus.Text = '正在重启'
     $script:labDetail.Text = ''
     $script:labDetail.Visible = $false
@@ -1429,6 +1446,240 @@ function Open-TopUpPage {
     }
 }
 
+# ---------------------------------------------------- 运行中会话检测 --
+# 只读调用本机 DSH Web 服务的 session/list RPC：
+#   1) GET 带访问令牌的地址，换到本次会话的认证 cookie；
+#   2) POST /api/session/list，body 为 gateway 的 client-request 信封。
+# 返回的 items[].running = $true 即该会话正在运行（含子代理会话、等待输入的会话）。
+# 端口未监听视为没有运行中的会话；接口不可用则 Known=$false，由确认弹窗按“无法确认”处理。
+function Get-RunningDshSessions {
+    $info = [PSCustomObject]@{ Known = $false; Count = 0; Error = '' }
+    if (-not (Test-HarnessListening)) {
+        $info.Known = $true
+        return $info
+    }
+    try {
+        $url = Get-UrlFromLog
+        if (-not $url) { $url = $script:webUrl }
+        if (-not $url) { $info.Error = '未找到访问令牌'; return $info }
+
+        $webSess = $null
+        $null = Invoke-WebRequest -Uri $url -SessionVariable webSess -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+        $rpcId = [guid]::NewGuid().ToString('N')
+        $body = @{
+            type    = 'client-request'
+            rpcId   = $rpcId
+            method  = 'session/list'
+            payload = @{ args = @{ _request = @{} } }
+        } | ConvertTo-Json -Depth 8 -Compress
+        $api = 'http://127.0.0.1:' + $script:Port + '/api/session/list'
+        $resp = Invoke-RestMethod -Uri $api -Method Post -ContentType 'application/json' -Body $body `
+                    -WebSession $webSess -TimeoutSec 15 -ErrorAction Stop
+        if ($resp.type -ne 'server-response' -or $resp.rpcId -ne $rpcId -or -not $resp.result -or -not $resp.result.ok) {
+            $info.Error = 'session/list 响应异常'
+            return $info
+        }
+        $items = @($resp.result.value.items)
+        $running = @($items | Where-Object { $_.running -eq $true })
+        $info.Known = $true
+        $info.Count = $running.Count
+    } catch {
+        $info.Error = $_.Exception.Message
+    }
+    return $info
+}
+
+# 左上角会话数轮询：在后台 runspace 里读取 session/list，主线程只回收整数结果。
+# 每 3 秒发起一次；250ms 的结果检查定时器只做 IsCompleted 判断，不阻塞 UI。
+function Start-RunningSessionPoll {
+    if ($script:sessAsync) { return }
+    if ($script:uiState -ne 'run') { return }
+    $url = Get-UrlFromLog
+    if (-not $url) { $url = $script:webUrl }
+    if (-not $url) { return }
+    $base = 'http://127.0.0.1:' + $script:Port + '/api/session/list'
+    $code = @'
+$ErrorActionPreference = 'Stop'
+try {
+    $webSess = $null
+    $null = Invoke-WebRequest -Uri '__URL__' -SessionVariable webSess -UseBasicParsing -TimeoutSec 10
+    $rpcId = [guid]::NewGuid().ToString('N')
+    $body = @{
+        type = 'client-request'; rpcId = $rpcId; method = 'session/list'
+        payload = @{ args = @{ _request = @{} } }
+    } | ConvertTo-Json -Depth 8 -Compress
+    $resp = Invoke-RestMethod -Uri '__BASE__' -Method Post -ContentType 'application/json' -Body $body -WebSession $webSess -TimeoutSec 15
+    if ($resp.type -ne 'server-response' -or $resp.rpcId -ne $rpcId -or -not $resp.result -or -not $resp.result.ok) { 'ERR::bad response' }
+    else { [int]@($resp.result.value.items | Where-Object { $_.running -eq $true }).Count }
+} catch {
+    'ERR::' + $_.Exception.Message
+}
+'@
+    $code = $code.Replace('__URL__', $url.Replace("'", "''")).Replace('__BASE__', $base.Replace("'", "''"))
+    $rs = $null; $ps = $null
+    try {
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.ApartmentState = 'MTA'
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript($code)
+        $script:sessRs       = $rs
+        $script:sessPs       = $ps
+        $script:sessAsync    = $ps.BeginInvoke()
+        $script:sessAsyncGen = $script:sessPollGen
+    } catch {
+        $script:sessAsync = $null
+        try { if ($ps) { $ps.Dispose() } } catch { }
+        try { if ($rs) { $rs.Close(); $rs.Dispose() } } catch { }
+        $msg = $_.Exception.Message
+        if ($script:sessPollError -ne $msg) {
+            Write-Log ('会话数轮询启动失败: ' + $msg)
+            $script:sessPollError = $msg
+        }
+    }
+}
+
+function Receive-RunningSessionPoll {
+    if (-not $script:sessAsync) { return }
+    if (-not $script:sessAsync.IsCompleted) { return }
+    $out = $null
+    try { $out = $script:sessPs.EndInvoke($script:sessAsync) } catch { $out = 'ERR::' + $_.Exception.Message }
+    try { $script:sessPs.Dispose() } catch { }
+    try { $script:sessRs.Close(); $script:sessRs.Dispose() } catch { }
+    $gen = $script:sessAsyncGen
+    $script:sessPs    = $null
+    $script:sessRs    = $null
+    $script:sessAsync = $null
+    if ($gen -ne $script:sessPollGen) { return }
+    $text = [string]($out | Select-Object -First 1)
+    if (-not $text -or $text -like 'ERR::*') {
+        $msg = $(if ($text) { $text.Substring(5) } else { '无响应' })
+        if ($script:sessPollError -ne $msg) {
+            Write-Log ('会话数轮询失败: ' + $msg)
+            $script:sessPollError = $msg
+        }
+        return
+    }
+    $n = 0
+    if ([int]::TryParse($text, [ref]$n)) {
+        if ($n -lt 0) { $n = 0 }
+        $script:sessPollError = ''
+        if ($n -ne $script:runningSessionCount) {
+            $script:runningSessionCount = $n
+            try { Update-Ui } catch { }
+        }
+    }
+}
+
+function Update-RunningSessionPoll {
+    Receive-RunningSessionPoll
+    if ($script:sessAsync) { return }
+    if ($script:uiState -ne 'run') { return }
+    $now = [Environment]::TickCount
+    if ($script:sessLastPollTick -ne 0 -and ($now - $script:sessLastPollTick) -lt $script:sessPollIntervalMs) { return }
+    $script:sessLastPollTick = $now
+    if (-not (Test-HarnessListening)) { return }
+    Start-RunningSessionPoll
+}
+
+# 运行中会话保险：检测到有会话正在运行（或无法确认状态）时弹出警告，
+# 默认焦点与默认按钮都在「取消」，必须明确点击「确认继续」才放行。
+# 没有运行中的会话时直接返回 $true，不打扰用户。
+function Confirm-RunningSessions {
+    param([string]$Action, [object]$Sessions)
+    if ($Sessions.Known -and $Sessions.Count -le 0) { return $true }
+    if (-not $Sessions.Known) {
+        Write-Log ('会话状态检测失败（' + $Action + '）: ' + $Sessions.Error)
+    } else {
+        Write-Log ('检测到 ' + $Sessions.Count + ' 个会话正在运行，等待用户确认：' + $Action)
+    }
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.AutoScaleMode    = [System.Windows.Forms.AutoScaleMode]::None
+    $dlg.Text             = $script:WinTitle
+    $dlg.FormBorderStyle  = 'FixedDialog'
+    $dlg.MaximizeBox      = $false
+    $dlg.MinimizeBox      = $false
+    $dlg.ShowInTaskbar    = $false
+    $dlg.StartPosition    = 'CenterParent'
+    $dlg.ClientSize       = New-Object System.Drawing.Size((S 420), (S 160))
+    $dlg.BackColor        = $C.Paper
+    $dlg.Font             = New-Font 11
+    $dlg.TopMost          = $true
+    if (Test-Path -LiteralPath $script:IcoFile) {
+        try { $dlg.Icon = New-Object System.Drawing.Icon($script:IcoFile) } catch { }
+    }
+
+    if ($Sessions.Known) {
+        $titleText  = '检测到 ' + $Sessions.Count + ' 个会话正在运行'
+        $titleColor = $C.Danger
+        $msgText    = '「' + $Action + '」会立即中断正在运行的会话，未完成的工作可能丢失。确定要继续吗？'
+    } else {
+        $titleText  = '无法确认会话状态'
+        $titleColor = $C.Amber
+        $msgText    = '暂时无法查询正在运行的会话，继续操作可能中断正在进行的工作。确定要继续吗？'
+    }
+
+    $lblTitle = New-Object System.Windows.Forms.Label
+    $lblTitle.Text      = $titleText
+    $lblTitle.Font      = New-Font 14 ([System.Drawing.FontStyle]::Bold)
+    $lblTitle.ForeColor = $titleColor
+    $lblTitle.BackColor = $C.Paper
+    $lblTitle.Location  = New-Object System.Drawing.Point((S 24), (S 18))
+    $lblTitle.Size      = New-Object System.Drawing.Size((S 372), (S 30))
+    $dlg.Controls.Add($lblTitle)
+
+    $lblMsg = New-Object System.Windows.Forms.Label
+    $lblMsg.Text      = $msgText
+    $lblMsg.Font      = New-Font 10.5
+    $lblMsg.ForeColor = $C.TextMain
+    $lblMsg.BackColor = $C.Paper
+    $lblMsg.TextAlign = [System.Drawing.ContentAlignment]::TopLeft
+    $lblMsg.Location  = New-Object System.Drawing.Point((S 24), (S 54))
+    $lblMsg.Size      = New-Object System.Drawing.Size((S 372), (S 44))
+    $dlg.Controls.Add($lblMsg)
+
+    $btnNo = New-Object System.Windows.Forms.Button
+    $btnNo.Text      = '取消'
+    $btnNo.Font      = New-Font 11 ([System.Drawing.FontStyle]::Bold)
+    $btnNo.Location  = New-Object System.Drawing.Point((S 196), (S 108))
+    $btnNo.Size      = New-Object System.Drawing.Size((S 98), (S 36))
+    $btnNo.FlatStyle = 'Flat'
+    $btnNo.FlatAppearance.BorderColor = $C.Line
+    $btnNo.BackColor = $C.White
+    $btnNo.ForeColor = $C.TextMain
+    $btnNo.DialogResult = [System.Windows.Forms.DialogResult]::No
+    $dlg.Controls.Add($btnNo)
+
+    $btnYes = New-Object System.Windows.Forms.Button
+    $btnYes.Text      = '确认继续'
+    $btnYes.Font      = New-Font 11 ([System.Drawing.FontStyle]::Bold)
+    $btnYes.Location  = New-Object System.Drawing.Point((S 300), (S 108))
+    $btnYes.Size      = New-Object System.Drawing.Size((S 98), (S 36))
+    $btnYes.FlatStyle = 'Flat'
+    $btnYes.FlatAppearance.BorderSize = 0
+    $btnYes.BackColor = $C.Danger
+    $btnYes.ForeColor = $C.White
+    $btnYes.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+    $dlg.Controls.Add($btnYes)
+
+    $dlg.CancelButton = $btnNo
+    $dlg.AcceptButton = $btnNo
+    $dlg.Add_Shown({ $btnNo.Focus() }.GetNewClosure())
+
+    $ok = $false
+    if ($script:form -and $script:form.IsHandleCreated) {
+        $dr = $dlg.ShowDialog($script:form)
+    } else {
+        $dr = $dlg.ShowDialog()
+    }
+    if ($dr -eq [System.Windows.Forms.DialogResult]::Yes) { $ok = $true }
+    $dlg.Dispose()
+    if (-not $ok) { Write-Log ('用户取消操作（存在运行中会话）：' + $Action) }
+    return $ok
+}
+
 # 二次确认对话框：默认焦点与默认按钮都在「取消」，回车与 Esc 都等于取消
 function Confirm-StopService {
     param([switch]$KeepPanel)
@@ -1526,6 +1777,9 @@ function Stop-DshOnly {
     if ($script:exiting) { return }
     if ($script:uiState -eq 'stop') { return }
     if (-not (Confirm-StopService -KeepPanel)) { return }
+    # 现有确认框通过后再做运行中会话检查；有会话则必须再点一次「确认继续」
+    $sessions = Get-RunningDshSessions
+    if (-not (Confirm-RunningSessions -Action '结束 DSH' -Sessions $sessions)) { return }
     Write-Log ('用户确认结束 DSH 服务（不关闭面板，状态=' + $script:uiState + '）')
     Stop-HarnessService
     $null = Close-WebUiBrowser
@@ -1539,6 +1793,9 @@ function Stop-DshOnly {
 function Exit-WithStop {
     if ($script:exiting) { return }
     if (-not (Confirm-StopService)) { return }     # 取消则什么都不做
+    # 现有确认框通过后再做运行中会话检查；有会话则必须再点一次「确认继续」
+    $sessions = Get-RunningDshSessions
+    if (-not (Confirm-RunningSessions -Action '结束 DSH 并关闭面板' -Sessions $sessions)) { return }
     $script:exiting = $true
     Write-Log ('用户确认关闭面板（状态=' + $script:uiState + '）')
     Stop-HarnessService
@@ -2002,7 +2259,7 @@ function Set-DarkCaption {
 $script:form = New-Object System.Windows.Forms.Form
 $script:form.AutoScaleMode   = [System.Windows.Forms.AutoScaleMode]::None   # 所有尺寸已由 S() 按 DPI 换算，禁止二次缩放
 $script:form.Text            = $script:WinTitle
-$script:form.ClientSize      = New-Object System.Drawing.Size((S 546), (S 434))
+$script:form.ClientSize      = New-Object System.Drawing.Size((S 546), (S 420))
 $script:form.FormBorderStyle = 'FixedSingle'      # 固定尺寸，不可拉伸
 $script:form.MaximizeBox     = $false
 # MinimizeBox 必须为 $true —— 否则任务栏图标"再点一次"无法最小化窗口。
@@ -2030,7 +2287,7 @@ Enable-DoubleBuffer $script:form
 # 第一条分隔线对齐。底部用一条 2px 品牌蓝收边，是整页唯一的粗线。
 $script:header = New-Object System.Windows.Forms.Panel
 $script:header.Dock      = [System.Windows.Forms.DockStyle]::Top
-$script:header.Height    = S 118
+$script:header.Height    = S 104
 $script:header.BackColor = $C.Paper
 Enable-DoubleBuffer $script:header
 $script:header.Add_Paint({
@@ -2058,12 +2315,12 @@ $script:form.Controls.Add($script:header)
 
 $script:labStatus = New-Object System.Windows.Forms.Label
 $script:labStatus.Text      = '检测中'
-$script:labStatus.Font      = New-Font 22 ([System.Drawing.FontStyle]::Bold)
+$script:labStatus.Font      = New-Font 20 ([System.Drawing.FontStyle]::Bold)
 $script:labStatus.ForeColor = $C.Ink
 $script:labStatus.BackColor = $C.Paper
 $script:labStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $script:labStatus.Location  = New-Object System.Drawing.Point((S 37), (S 14))
-$script:labStatus.Size      = New-Object System.Drawing.Size((S 150), (S 40))
+$script:labStatus.Size      = New-Object System.Drawing.Size((S 220), (S 40))
 $script:header.Controls.Add($script:labStatus)
 
 $script:labDetail = New-Object System.Windows.Forms.Label
@@ -2077,8 +2334,9 @@ $script:labDetail.Size      = New-Object System.Drawing.Size((S 150), (S 18))
 $script:header.Controls.Add($script:labDetail)
 
 # 刊头左区（运行状态）与右区（服务状态 + 版本）之间的发丝竖线
+# 继续右移一点点到 x=281，给 20pt 大字“当前无会话运行”留出余量；右栏整体再右移 4（相对旧版共 +83）
 $headerRule = New-Object System.Windows.Forms.Panel
-$headerRule.Location  = New-Object System.Drawing.Point((S 194), (S 22))
+$headerRule.Location  = New-Object System.Drawing.Point((S 281), (S 22))
 $headerRule.Size      = New-Object System.Drawing.Size(1, (S 74))
 $headerRule.BackColor = $C.Line
 $script:header.Controls.Add($headerRule)
@@ -2097,7 +2355,7 @@ $script:labDsPrefix.Font      = $script:HeaderRowFont
 $script:labDsPrefix.ForeColor = $C.TextMute
 $script:labDsPrefix.BackColor = $C.Paper
 $script:labDsPrefix.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labDsPrefix.Location  = New-Object System.Drawing.Point((S 211), (S 15))
+$script:labDsPrefix.Location  = New-Object System.Drawing.Point((S 294), (S 15))
 $script:labDsPrefix.Size      = New-Object System.Drawing.Size((S 120), (S 28))
 $script:header.Controls.Add($script:labDsPrefix)
 
@@ -2108,7 +2366,7 @@ $script:labDsStatus.ForeColor = $C.TextMute
 $script:labDsStatus.BackColor = $C.Paper
 $script:labDsStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $script:labDsStatus.AutoEllipsis = $true
-$script:labDsStatus.Location  = New-Object System.Drawing.Point((S 331), (S 15))
+$script:labDsStatus.Location  = New-Object System.Drawing.Point((S 414), (S 15))
 $script:labDsStatus.Size      = New-Object System.Drawing.Size((S 120), (S 28))
 $script:labDsStatus.Cursor    = [System.Windows.Forms.Cursors]::Hand
 $script:labDsStatus.Add_Click({ Start-DsStatusQuery })
@@ -2123,7 +2381,7 @@ $script:labVerLab.Font      = $script:HeaderRowFont
 $script:labVerLab.ForeColor = $C.TextMute
 $script:labVerLab.BackColor = $C.Paper
 $script:labVerLab.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labVerLab.Location  = New-Object System.Drawing.Point((S 211), (S 51))
+$script:labVerLab.Location  = New-Object System.Drawing.Point((S 294), (S 51))
 $script:labVerLab.Size      = New-Object System.Drawing.Size((S 110), (S 28))
 $script:header.Controls.Add($script:labVerLab)
 
@@ -2136,7 +2394,7 @@ $script:labVersion.ForeColor = $C.Ink
 $script:labVersion.BackColor = $C.Paper
 $script:labVersion.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $script:labVersion.AutoEllipsis = $true
-$script:labVersion.Location  = New-Object System.Drawing.Point((S 322), (S 51))
+$script:labVersion.Location  = New-Object System.Drawing.Point((S 405), (S 51))
 $script:labVersion.Size      = New-Object System.Drawing.Size((S 130), (S 28))
 $script:labVersion.Cursor    = [System.Windows.Forms.Cursors]::Hand
 $script:labVersion.Add_Click({ Start-VersionCheck })
@@ -2149,8 +2407,8 @@ $script:labUpdateMsg.Font      = New-Font 8.5
 $script:labUpdateMsg.ForeColor = $C.TextMute
 $script:labUpdateMsg.BackColor = $C.Paper
 $script:labUpdateMsg.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labUpdateMsg.Location  = New-Object System.Drawing.Point((S 322), (S 82))
-$script:labUpdateMsg.Size      = New-Object System.Drawing.Size((S 180), (S 16))
+$script:labUpdateMsg.Location  = New-Object System.Drawing.Point((S 405), (S 82))
+$script:labUpdateMsg.Size      = New-Object System.Drawing.Size((S 127), (S 16))
 $script:labUpdateMsg.AutoEllipsis = $true
 $script:header.Controls.Add($script:labUpdateMsg)
 
@@ -2205,14 +2463,14 @@ $script:labResCap.Font      = New-Font 9.5
 $script:labResCap.ForeColor = $C.TextMute
 $script:labResCap.BackColor = $C.Paper
 $script:labResCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labResCap.Location  = New-Object System.Drawing.Point((S 18), (S 132))
+$script:labResCap.Location  = New-Object System.Drawing.Point((S 18), (S 118))
 $script:labResCap.Size      = New-Object System.Drawing.Size((S 160), (S 18))
 $script:form.Controls.Add($script:labResCap)
 
 # 资源三行：11.5pt 加粗、标签用更深的石板灰，行高 24，三行正好填满到信息带底边 y=224
 $script:ResFont = New-Font 11.5 ([System.Drawing.FontStyle]::Bold)
 $script:resLine = New-Object System.Windows.Forms.Panel
-$script:resLine.Location  = New-Object System.Drawing.Point((S 18), (S 152))
+$script:resLine.Location  = New-Object System.Drawing.Point((S 18), (S 138))
 $script:resLine.Size      = New-Object System.Drawing.Size((S 160), (S 72))
 $script:resLine.BackColor = $C.Paper
 Enable-DoubleBuffer $script:resLine
@@ -2278,13 +2536,13 @@ $script:resLine.Add_Paint({
 $script:form.Controls.Add($script:resLine)
 
 $sep1 = New-Object System.Windows.Forms.Panel
-$sep1.Location  = New-Object System.Drawing.Point((S 194), (S 132))
+$sep1.Location  = New-Object System.Drawing.Point((S 194), (S 118))
 $sep1.Size      = New-Object System.Drawing.Size(1, (S 92))
 $sep1.BackColor = $C.Line
 $script:form.Controls.Add($sep1)
 
 $sep2 = New-Object System.Windows.Forms.Panel
-$sep2.Location  = New-Object System.Drawing.Point((S 341), (S 132))
+$sep2.Location  = New-Object System.Drawing.Point((S 341), (S 118))
 $sep2.Size      = New-Object System.Drawing.Size(1, (S 92))
 $sep2.BackColor = $C.Line
 $script:form.Controls.Add($sep2)
@@ -2299,12 +2557,12 @@ $labBrowser.Font      = New-Font 9.5
 $labBrowser.ForeColor = $C.TextMute
 $labBrowser.BackColor = $C.Paper
 $labBrowser.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$labBrowser.Location  = New-Object System.Drawing.Point((S 211), (S 132))
+$labBrowser.Location  = New-Object System.Drawing.Point((S 211), (S 118))
 $labBrowser.Size      = New-Object System.Drawing.Size((S 114), (S 18))
 $script:form.Controls.Add($labBrowser)
 
 $script:segBrowser = New-Object System.Windows.Forms.Panel
-$script:segBrowser.Location  = New-Object System.Drawing.Point((S 211), (S 152))
+$script:segBrowser.Location  = New-Object System.Drawing.Point((S 211), (S 138))
 $script:segBrowser.Size      = New-Object System.Drawing.Size((S 108), (S 72))
 $script:segBrowser.BackColor = $C.Paper
 $script:segBrowser.TabStop   = $false
@@ -2349,16 +2607,16 @@ $script:labBalCap.Font      = New-Font 9.5
 $script:labBalCap.ForeColor = $C.TextMute
 $script:labBalCap.BackColor = $C.Paper
 $script:labBalCap.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-$script:labBalCap.Location  = New-Object System.Drawing.Point((S 358), (S 132))
+$script:labBalCap.Location  = New-Object System.Drawing.Point((S 358), (S 118))
 $script:labBalCap.Size      = New-Object System.Drawing.Size((S 170), (S 18))
 $script:form.Controls.Add($script:labBalCap)
 
-$script:btnRefresh = New-FlatButton (S 358) (S 200) (S 50) (S 24) '刷新' `
+$script:btnRefresh = New-FlatButton (S 358) (S 186) (S 50) (S 24) '刷新' `
     $C.Surface $C.Accent $C.AccentSoft $C.Line 9 { Start-BalanceQuery; Update-Ui }
 $script:btnRefresh.TabIndex = 1
 $script:form.Controls.Add($script:btnRefresh)
 
-$script:btnTopUp = New-FlatButton (S 414) (S 200) (S 44) (S 24) '充值' `
+$script:btnTopUp = New-FlatButton (S 414) (S 186) (S 44) (S 24) '充值' `
     $C.Paper $C.Accent $C.AccentSoft -Size 9 -OnClick { Open-TopUpPage }
 $script:btnTopUp.TabIndex = 8
 $script:form.Controls.Add($script:btnTopUp)
@@ -2369,12 +2627,12 @@ $script:labBal.ForeColor = $C.TextMain
 $script:labBal.BackColor = $C.Paper
 $script:labBal.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 $script:labBal.AutoEllipsis = $true
-$script:labBal.Location  = New-Object System.Drawing.Point((S 358), (S 150))
+$script:labBal.Location  = New-Object System.Drawing.Point((S 358), (S 136))
 $script:labBal.Size      = New-Object System.Drawing.Size((S 170), (S 46))
 $script:labBal.Text      = '—'
 $script:form.Controls.Add($script:labBal)
 
-$blocksLine = New-Hairline (S 0) (S 236) (S 546)
+$blocksLine = New-Hairline (S 0) (S 222) (S 546)
 $script:form.Controls.Add($blocksLine)
 
 # ---------------------------------------------------------------- 操作区 --
@@ -2382,7 +2640,7 @@ $script:form.Controls.Add($blocksLine)
 #   第一行  打开 Web UI（与重启面板同形，仅文字为蓝色，352）｜重启面板（冷雾白，148）
 #   第二行  重启 DSH（蓝底白字，整行 510）
 #   第三行  结束 DSH（白底红字，150）｜结束 DSH 并关闭面板（红底白字，350）—— 150:350 = 3:7
-$script:btnPrimary = New-FlatButton (S 18) (S 250) (S 352) (S 54) '打开 Web UI' `
+$script:btnPrimary = New-FlatButton (S 18) (S 236) (S 352) (S 54) '打开 Web UI' `
     $C.Surface $C.AccentDeep $C.AccentSoft -Border $C.Line -Size 12 -OnClick {
         if ($script:uiState -eq 'run') { Open-WebUi }
         elseif ($script:uiState -ne 'start') { Invoke-StartHarness }
@@ -2390,22 +2648,22 @@ $script:btnPrimary = New-FlatButton (S 18) (S 250) (S 352) (S 54) '打开 Web UI
 $script:btnPrimary.TabIndex = 0
 $script:form.Controls.Add($script:btnPrimary)
 
-$script:btnRestartPanel = New-FlatButton (S 380) (S 250) (S 148) (S 54) '重启面板' `
+$script:btnRestartPanel = New-FlatButton (S 380) (S 236) (S 148) (S 54) '重启面板' `
     $C.Surface $C.Ink $C.AccentSoft -Border $C.Line -Size 12 -OnClick { Restart-Panel }
 $script:btnRestartPanel.TabIndex = 10
 $script:form.Controls.Add($script:btnRestartPanel)
 
-$script:btnRestart = New-FlatButton (S 18) (S 314) (S 510) (S 46) '重启 DSH' `
+$script:btnRestart = New-FlatButton (S 18) (S 300) (S 510) (S 46) '重启 DSH' `
     $C.Accent $C.White $C.AccentDeep -Size 12 -OnClick { Restart-Harness }
 $script:btnRestart.TabIndex = 2
 $script:form.Controls.Add($script:btnRestart)
 
-$script:btnStopOnly = New-FlatButton (S 18) (S 370) (S 150) (S 46) '结束 DSH' `
+$script:btnStopOnly = New-FlatButton (S 18) (S 356) (S 150) (S 46) '结束 DSH' `
     $C.Paper $C.Danger $C.DangerSoft -Border $C.Line -Size 11.5 -OnClick { Stop-DshOnly }
 $script:btnStopOnly.TabIndex = 3
 $script:form.Controls.Add($script:btnStopOnly)
 
-$script:btnExit = New-FlatButton (S 178) (S 370) (S 350) (S 46) '结束 DSH 并关闭面板' `
+$script:btnExit = New-FlatButton (S 178) (S 356) (S 350) (S 46) '结束 DSH 并关闭面板' `
     $C.Danger $C.White $C.DangerDeep -Size 11.5 -OnClick { Exit-WithStop }
 $script:btnExit.TabIndex = 4
 $script:form.Controls.Add($script:btnExit)
@@ -2476,7 +2734,12 @@ function Update-Ui {
         $script:startupFailed  = $false
         $phase = Update-WebUiPhase
         if ($phase -eq 'idle') {
-            $script:labStatus.Text = '运行中'
+            # 大字位置直接显示运行中会话数（替代原来的“运行中”）
+            if ($script:runningSessionCount -gt 0) {
+                $script:labStatus.Text = [string]$script:runningSessionCount + '个会话运行中'
+            } else {
+                $script:labStatus.Text = '当前无会话运行'
+            }
             $detail = $(if ($script:svcPid -gt 0) { 'PID ' + $script:svcPid } else { 'PID 识别中' })
             if ($script:svcStart) { $detail += '  ' + (Format-Uptime $script:svcStart) }
             $script:labDetail.Text = $detail
@@ -2711,6 +2974,11 @@ $script:serviceStartTimer = New-Object System.Windows.Forms.Timer
 $script:serviceStartTimer.Interval = 250
 $script:serviceStartTimer.Add_Tick({ Update-HarnessStartup })
 
+# 左上角「运行中会话数」：250ms 检查后台结果，每 3 秒最多发起一次 session/list 查询。
+$script:sessionTimer = New-Object System.Windows.Forms.Timer
+$script:sessionTimer.Interval = 250
+$script:sessionTimer.Add_Tick({ Update-RunningSessionPoll })
+
 # 启动读秒：1 秒一次，只更新主按钮的“启动中…Ns”，不跑完整 Update-Ui
 $script:startupTimer = New-Object System.Windows.Forms.Timer
 $script:startupTimer.Interval = 1000
@@ -2878,6 +3146,7 @@ $script:form.Add_FormClosed({
     try { $script:balTimer.Stop() } catch { }
     try { $script:dsTimer.Stop() } catch { }
     try { $script:serviceStartTimer.Stop() } catch { }
+    try { $script:sessionTimer.Stop() } catch { }
     try { $script:animTimer.Stop() } catch { }
     try { if ($script:balPs) { $script:balPs.Dispose() } } catch { }
     try { if ($script:balRs) { $script:balRs.Dispose() } } catch { }
@@ -2885,6 +3154,8 @@ $script:form.Add_FormClosed({
     try { if ($script:verRs) { $script:verRs.Dispose() } } catch { }
     try { if ($script:diskScanPs) { $script:diskScanPs.Dispose() } } catch { }
     try { if ($script:diskScanRs) { $script:diskScanRs.Dispose() } } catch { }
+    try { if ($script:sessPs) { $script:sessPs.Dispose() } } catch { }
+    try { if ($script:sessRs) { $script:sessRs.Dispose() } } catch { }
     Write-Log '面板已关闭'
 })
 
@@ -2912,6 +3183,7 @@ Write-Log ('面板启动 缩放=' + $script:Scale)
 $script:statusTimer.Start()
 $script:balTimer.Start()
 $script:dsTimer.Start()
+$script:sessionTimer.Start()
 $script:startupTimer.Start()
 $script:animTimer.Start()
 Update-ResourceMetrics
