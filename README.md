@@ -1,4 +1,4 @@
-# DSH一站式控制面板
+# DSH综合控制面板
 
 > 非官方项目，由社区成员独立开发和维护，与 DeepSeek 官方无关。
 
@@ -8,7 +8,7 @@
 
 当前版本 `1.4.1`（见 `VERSION`）。
 
-![DSH一站式控制面板](docs/panel.png)
+![DSH综合控制面板](docs/panel.png)
 
 ## 亮点速览
 
@@ -139,7 +139,7 @@
 3. 新建桌面快捷方式，目标填 `wscript.exe "<root>\panel-launcher.vbs"`，图标选 `harness.ico`。
 4. 双击快捷方式打开面板；服务未运行时点「启动服务」，已在运行时面板自动接管显示。
 
-> 仓库地址仍为 `JSH-BITSAE/dsh-launch-panel`，项目显示名已更新为「DSH一站式控制面板」。
+> 仓库地址仍为 `JSH-BITSAE/dsh-launch-panel`，项目显示名已更新为「DSH综合控制面板」。
 
 ## 配置
 
