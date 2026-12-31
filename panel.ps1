@@ -1498,17 +1498,33 @@ function Start-RunningSessionPoll {
     if (-not $url) { $url = $script:webUrl }
     if (-not $url) { return }
     $base = 'http://127.0.0.1:' + $script:Port + '/api/session/list'
-    $code = @'
+$code = @'
 $ErrorActionPreference = 'Stop'
 try {
-    $webSess = $null
-    $null = Invoke-WebRequest -Uri '__URL__' -SessionVariable webSess -UseBasicParsing -TimeoutSec 10
+    $cache = [System.AppDomain]::CurrentDomain
+    $sessKey = 'DshPanelRunningSessionWebSession'
+    $webSess = $cache.GetData($sessKey)
     $rpcId = [guid]::NewGuid().ToString('N')
     $body = @{
         type = 'client-request'; rpcId = $rpcId; method = 'session/list'
         payload = @{ args = @{ _request = @{} } }
     } | ConvertTo-Json -Depth 8 -Compress
-    $resp = Invoke-RestMethod -Uri '__BASE__' -Method Post -ContentType 'application/json' -Body $body -WebSession $webSess -TimeoutSec 15
+    $resp = $null
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        try {
+            if ($null -eq $webSess) {
+                $webSess = $null
+                $null = Invoke-WebRequest -Uri '__URL__' -SessionVariable webSess -UseBasicParsing -TimeoutSec 10
+                $cache.SetData($sessKey, $webSess)
+            }
+            $resp = Invoke-RestMethod -Uri '__BASE__' -Method Post -ContentType 'application/json' -Body $body -WebSession $webSess -TimeoutSec 15
+            break
+        } catch {
+            $cache.SetData($sessKey, $null)
+            $webSess = $null
+            if ($attempt -eq 1) { throw }
+        }
+    }
     if ($resp.type -ne 'server-response' -or $resp.rpcId -ne $rpcId -or -not $resp.result -or -not $resp.result.ok) { 'ERR::bad response' }
     else { [int]@($resp.result.value.items | Where-Object { $_.running -eq $true }).Count }
 } catch {
