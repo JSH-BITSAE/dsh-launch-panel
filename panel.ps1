@@ -243,6 +243,8 @@ $script:FontName    = 'Microsoft YaHei UI'
 # uiState   : run / start / stop
 # webUiPhase: 服务进程已监听、但 Web UI 面板还没真正打开时的中间态
 #             waiting（等 token）/ opening（正在开窗口）/ ready（超时未开）/ idle
+# webUiReconnectPending: 本次服务启动来自「重启 DSH」；旧 Web UI 窗口若仍在，
+#             保留窗口、由页面凭持久 Cookie 自动重连，不关闭也不重新打开
 $script:svcProc      = $null
 $script:svcPid       = 0
 $script:svcStart     = $null
@@ -252,6 +254,7 @@ $script:uiState      = 'start'
 $script:webUiPhase   = 'idle'
 $script:webUiPhaseStarted = $null
 $script:webUiLaunchDone   = $false
+$script:webUiReconnectPending = $false
 $script:startupStartedAt = $null
 $script:startupElapsed   = 0
 $script:startupStage     = ''
@@ -359,15 +362,45 @@ function Test-PidAlive {
     try { $null = [System.Diagnostics.Process]::GetProcessById($ProcessId); return $true } catch { return $false }
 }
 
-# 从服务日志中解析最近一次带 token 的访问地址
+# 最近一次启动的 Web UI 访问地址候选（新的在前）。
+# DSH 的启动令牌每个进程不同，且只打印在它自己的标准输出里：
+#   - 面板经 service.cmd 启动：输出在 logs\panel-service.log（每次截断重写）；
+#   - 插件页「立即重启」等方式绕过 service.cmd 重新拉起 DSH：输出追加在
+#     DSH_HOME\logs\plugin-manager-restart.log，panel-service.log 不会更新。
+# 只采信不早于当前服务进程启动时间（svcStart 前 1 秒）写过的日志，
+# 避免面板刚拉起新服务时误读上一轮残留的旧令牌。
+function Get-WebUiUrlCandidates {
+    $result = New-Object System.Collections.ArrayList
+    # token 是 base64url 编码，字符集为 A-Za-z0-9 加上 '-' 和 '_'，且可能以 '-' 开头。
+    $pattern = 'http://127\.0\.0\.1:' + [regex]::Escape([string]$script:Port) + '/\?token=[A-Za-z0-9_\-]+'
+    $cutoff = $null
+    if ($script:svcStart) {
+        try { $cutoff = ([datetime]$script:svcStart).AddSeconds(-1) } catch { $cutoff = $null }
+    }
+    $entries = @()
+    foreach ($f in @($script:SvcLogFile, (Join-Path $script:DshHome 'logs\plugin-manager-restart.log'))) {
+        try {
+            if (-not (Test-Path -LiteralPath $f)) { continue }
+            $fi = Get-Item -LiteralPath $f
+            if ($fi.Length -le 0) { continue }
+            if ($cutoff -and $fi.LastWriteTime -lt $cutoff) { continue }
+            $m = Select-String -LiteralPath $f -Pattern $pattern -AllMatches
+            if (-not $m) { continue }
+            $url = ($m | Select-Object -Last 1).Matches[0].Value
+            if ($url) { $entries += [PSCustomObject]@{ Url = $url; Time = $fi.LastWriteTime } }
+        } catch { }
+    }
+    foreach ($e in @($entries | Sort-Object -Property Time -Descending)) {
+        if (-not $result.Contains($e.Url)) { [void]$result.Add($e.Url) }
+    }
+    if ($script:webUrl -and -not $result.Contains($script:webUrl)) { [void]$result.Add($script:webUrl) }
+    return @($result)
+}
+
+# 解析最近一次带 token 的访问地址（新的日志来源优先）
 function Get-UrlFromLog {
-    try {
-        if (-not (Test-Path -LiteralPath $script:SvcLogFile)) { return $null }
-        # token 是 base64url 编码，字符集为 A-Za-z0-9 加上 '-' 和 '_'，
-        # 且可能以 '-' 开头。原先只写 [A-Za-z0-9]+ 会完全匹配不到。
-        $m = Select-String -LiteralPath $script:SvcLogFile -Pattern 'http://127\.0\.0\.1:\d+/\?token=[A-Za-z0-9_\-]+' -AllMatches
-        if ($m) { return ($m | Select-Object -Last 1).Matches[0].Value }
-    } catch { }
+    $candidates = @(Get-WebUiUrlCandidates)
+    if ($candidates.Count -gt 0) { return $candidates[0] }
     return $null
 }
 
@@ -808,18 +841,37 @@ function Complete-HarnessStartup {
         # service.cmd 传了 --no-open，dsh 不会自行拉起浏览器页面；由面板负责打开。
         Write-Log '提示：服务以 --no-open 启动，不会自动打开 Web UI 页面；面板即将自动打开，也可点「打开 Web UI」'
         Update-Ui
-        # 服务刚启动，旧应用窗口里的 token 已失效。若浏览器恢复了旧窗口，
-        # Test-WebUiPageOpen 会误判“已打开”并跳过自动打开；先关掉它，再用新地址重开。
-        if (Test-WebUiPageOpen) {
-            Write-Log '启动前发现旧 Web UI 应用窗口，先关闭以便用新令牌重开'
-            $null = Close-WebUiBrowser
+        # 页面认证靠持久 Cookie，Web UI 自身带断线重连；所以「重启 DSH」时保留旧窗口，
+        # 服务恢复后会直接重连，不需要关闭窗口或用新 token 重新打开。
+        $reuseOpenWebUi = $false
+        if ($script:webUiReconnectPending) {
+            if (Test-WebUiPageOpen) {
+                $reuseOpenWebUi = $true
+                Write-Log 'Web UI 应用窗口保持打开，服务恢复后由页面自动重连（不关闭、不重新打开）'
+            } else {
+                Write-Log '重启前没有 Web UI 应用窗口，按新令牌打开'
+            }
         }
-        $null = Open-WebUiWhenReady -ForceNew
+        $script:webUiReconnectPending = $false
+        if ($reuseOpenWebUi) {
+            $script:webUiPhase        = 'idle'
+            $script:webUiPhaseStarted = $null
+            $script:webUiLaunchDone   = $false
+        } else {
+            # 冷启动/启动服务：旧应用窗口里的初始 token 已失效。若浏览器恢复了旧窗口，
+            # Test-WebUiPageOpen 会误判“已打开”并跳过自动打开；先关掉它，再用新地址重开。
+            if (Test-WebUiPageOpen) {
+                Write-Log '启动前发现旧 Web UI 应用窗口，先关闭以便用新令牌重开'
+                $null = Close-WebUiBrowser
+            }
+            $null = Open-WebUiWhenReady -ForceNew
+        }
         Start-DiskUsageScan
         Update-Ui
     } else {
         $script:startupStartedAt = $null
         $script:webUiPhase       = 'idle'
+        $script:webUiReconnectPending = $false
         $script:uiState          = 'stop'
         Start-DiskUsageScan
         Update-Ui
@@ -841,6 +893,7 @@ function Stop-HarnessService {
         $script:webUiPhase        = 'idle'
         $script:webUiPhaseStarted = $null
         $script:webUiLaunchDone   = $false
+        $script:webUiReconnectPending = $false
         $script:startupStartedAt  = $null
         $script:startupElapsed    = 0
         return
@@ -879,6 +932,7 @@ function Stop-HarnessService {
     $script:webUiPhase        = 'idle'
     $script:webUiPhaseStarted = $null
     $script:webUiLaunchDone   = $false
+    $script:webUiReconnectPending = $false
     $script:startupStartedAt  = $null
     $script:startupElapsed    = 0
 }
@@ -1150,11 +1204,14 @@ function Open-WebUiWhenReady {
 }
 
 function Invoke-StartHarness {
+    param([switch]$ReconnectWebUi)
     # 「启动服务」（停止态）与「重启 DSH」（运行态）共用的启动逻辑。
     #
     # 异步：Start-HarnessService 只负责拉起进程并返回；端口/令牌等待、打开 Web UI、
     # 失败收尾全部由 serviceStartTimer → Update-HarnessStartup 推进，UI 线程不 Sleep。
     # 自动打开 Web UI 由面板负责（service.cmd 传 --no-open）。
+    # -ReconnectWebUi：「重启 DSH」专用；旧 Web UI 窗口仍在时保留窗口，等服务恢复后页面自行重连。
+    $script:webUiReconnectPending = [bool]$ReconnectWebUi
     $script:uiState = 'start'
     $script:startupFailed  = $false
     $script:startupElapsed = 0
@@ -1174,14 +1231,15 @@ function Invoke-StartHarness {
         $script:uiState = 'stop'
         $script:webUiPhase = 'idle'
         $script:webUiPhaseStarted = $null
+        $script:webUiReconnectPending = $false
         Start-DiskUsageScan
         Update-Ui
     }
 }
 
 function Restart-Harness {
-    <# 服务运行中时点「重启 DSH」：先停（并关闭 Web UI 页面），再异步起。
-       启动完成后由 Complete-HarnessStartup 用新令牌重新打开 Web UI。#>
+    <# 服务运行中时点「重启 DSH」：停服务但保留 Web UI 应用窗口，再异步起。
+       Web UI 页面凭持久 Cookie 自动重连；若窗口已不存在，启动完成后再用新令牌打开。#>
     if ($script:exiting) { return }
     $sessions = Get-RunningDshSessions
     if (-not (Confirm-RunningSessions -Action '重启 DSH' -Sessions $sessions)) { return }
@@ -1190,9 +1248,8 @@ function Restart-Harness {
     $script:labDetail.Visible = $false
     [System.Windows.Forms.Application]::DoEvents()
     Stop-HarnessService
-    # 关掉旧的 Web UI 页面；启动完成后 dsh 会重新打开一个新的
-    $null = Close-WebUiBrowser
-    Invoke-StartHarness
+    # 不关闭 Web UI 窗口：重启期间页面保持打开，服务恢复后自动重连
+    Invoke-StartHarness -ReconnectWebUi
 }
 
 # ----------------------------------------------------- Web UI 浏览器选择 --
@@ -1458,23 +1515,59 @@ function Get-RunningDshSessions {
         $info.Known = $true
         return $info
     }
+    $api = 'http://127.0.0.1:' + $script:Port + '/api/session/list'
+    $rpcId = [guid]::NewGuid().ToString('N')
+    $body = @{
+        type    = 'client-request'
+        rpcId   = $rpcId
+        method  = 'session/list'
+        payload = @{ args = @{ _request = @{} } }
+    } | ConvertTo-Json -Depth 8 -Compress
+    $cache = [System.AppDomain]::CurrentDomain
+    $sessKey = 'DshPanelRunningSessionWebSession'
+    $resp = $null
+    $lastErr = ''
     try {
-        $url = Get-UrlFromLog
-        if (-not $url) { $url = $script:webUrl }
-        if (-not $url) { $info.Error = '未找到访问令牌'; return $info }
-
+        # 1) 优先复用会话数轮询已经认证好的 Web 会话（cookie 由持久签名密钥签发，
+        #    DSH 重启后仍有效），既不依赖日志里的启动令牌，也不再每次点击都新增设备凭据。
         $webSess = $null
-        $null = Invoke-WebRequest -Uri $url -SessionVariable webSess -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
-        $rpcId = [guid]::NewGuid().ToString('N')
-        $body = @{
-            type    = 'client-request'
-            rpcId   = $rpcId
-            method  = 'session/list'
-            payload = @{ args = @{ _request = @{} } }
-        } | ConvertTo-Json -Depth 8 -Compress
-        $api = 'http://127.0.0.1:' + $script:Port + '/api/session/list'
-        $resp = Invoke-RestMethod -Uri $api -Method Post -ContentType 'application/json' -Body $body `
-                    -WebSession $webSess -TimeoutSec 15 -ErrorAction Stop
+        try { $webSess = $cache.GetData($sessKey) } catch { $webSess = $null }
+        if ($webSess) {
+            try {
+                $resp = Invoke-RestMethod -Uri $api -Method Post -ContentType 'application/json' -Body $body `
+                            -WebSession $webSess -TimeoutSec 15 -ErrorAction Stop
+            } catch {
+                $lastErr = $_.Exception.Message
+                $resp = $null
+                try { $cache.SetData($sessKey, $null) } catch { }
+            }
+        }
+        # 2) 缓存缺失/失效：按候选地址逐个尝试本次启动令牌（最新日志在前）。
+        #    外部方式重启 DSH 时 panel-service.log 是旧令牌，新令牌在 restart 日志里。
+        if (-not $resp) {
+            $urls = @(Get-WebUiUrlCandidates)
+            if ($urls.Count -eq 0) {
+                $info.Error = $(if ($lastErr) { $lastErr } else { '未找到访问令牌' })
+                return $info
+            }
+            foreach ($url in $urls) {
+                $fresh = $null
+                try {
+                    $null = Invoke-WebRequest -Uri $url -SessionVariable fresh -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+                    $resp = Invoke-RestMethod -Uri $api -Method Post -ContentType 'application/json' -Body $body `
+                                -WebSession $fresh -TimeoutSec 15 -ErrorAction Stop
+                    try { $cache.SetData($sessKey, $fresh) } catch { }
+                    break
+                } catch {
+                    $lastErr = $_.Exception.Message
+                    $resp = $null
+                }
+            }
+        }
+        if (-not $resp) {
+            $info.Error = $(if ($lastErr) { $lastErr } else { '未找到访问令牌' })
+            return $info
+        }
         if ($resp.type -ne 'server-response' -or $resp.rpcId -ne $rpcId -or -not $resp.result -or -not $resp.result.ok) {
             $info.Error = 'session/list 响应异常'
             return $info
@@ -2724,6 +2817,11 @@ function Update-Ui {
         if ($script:svcPid -gt 0 -and -not (Test-PidAlive $script:svcPid)) {
             $script:svcPid   = 0
             $script:svcStart = $null
+            # 旧服务进程已经退出：可能被插件页「立即重启」等外部方式换成了新进程。
+            # 不再视为本面板启动/持有的服务，并丢弃旧令牌，稍后按新进程重新解析。
+            $script:managed  = $false
+            $script:svcProc  = $null
+            $script:webUrl   = $null
         }
         if ($script:svcPid -eq 0) {
             # 面板自己拉起的服务：直接用启动时持有的根进程 PID（cmd 根进程与整棵
